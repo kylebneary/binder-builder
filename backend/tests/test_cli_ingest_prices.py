@@ -8,6 +8,7 @@ from app.ingest.prices import (
     GroupIngestResult,
     ingest_group_prices,
     resolve_group_set_pairs,
+    sync_set_codes,
 )
 from app.ingest.tcgcsv import TcgCsvClient, TcgCsvPriceSource
 from app.models import Card, CardVariant, PricePoint, SealedProduct, Set
@@ -171,3 +172,14 @@ def test_resolve_group_set_pairs_set_only_uses_existing_mapping(db):
 def test_resolve_group_set_pairs_neither_given_uses_all_groups(db):
     pairs = resolve_group_set_pairs(db, None, None, all_group_ids=lambda: [1, 2, 3])
     assert pairs == [(1, None), (2, None), (3, None)]
+
+
+def test_sync_set_codes_copies_tcgplayer_abbreviations(db):
+    linked = Set(ptcg_set_id="sv8", name="Surging Sparks", tcgplayer_group_id=GROUP_ID)
+    unlinked = Set(ptcg_set_id="xx1", name="Unlinked")
+    db.add_all([linked, unlinked])
+    db.commit()
+    groups = _load("tcgcsv_groups.json")["results"]
+    assert sync_set_codes(db, groups) == 1
+    assert (linked.tcgplayer_set_code, unlinked.tcgplayer_set_code) == ("SSP", None)
+    assert sync_set_codes(db, groups) == 0

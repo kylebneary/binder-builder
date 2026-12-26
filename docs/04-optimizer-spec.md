@@ -164,8 +164,12 @@ The decision variable is a small vector of non-negative integers (how many of ea
   (±1 on each product). Do not reach for an MIP solver; the objective is a simulation output and is
   not linear.
 
-Cache aggressively: results depend on `(goal, owned, price date, profile version, params)`. Hash
-that tuple and memoise.
+Cache aggressively: results depend on `(goal, owned, price date, profile version, params)` and on
+the sealed products' pack counts and prices. Hash all of it and memoise -- in practice, the arrays
+handed to the simulator, so nothing it reads can change without changing the key.
+
+A sealed product with no current price is reported as not simulatable. It is never costed at $0:
+a free pack wins every search.
 
 ## Objectives
 

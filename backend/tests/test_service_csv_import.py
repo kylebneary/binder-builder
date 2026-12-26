@@ -146,3 +146,58 @@ def test_no_location_columns_leaves_it_unset():
 def test_location_columns_are_detected_case_insensitively():
     _, rows = parse_csv("BOX,ROW,POSITION,Set,Card Num\n2,C,9,Base Set,44\n")
     assert rows[0].storage_location == "Box 2 - C9"
+
+
+OWNER_HEADER = "Box,Row,Position,Set,Card Num,Rarity,Condition\n"
+
+
+def _imported_variants(db, content: str) -> list[str]:
+    _, rows = parse_csv(content)
+    results = apply_import(db, rows)
+    assert all(r.status == "matched" for r in results)
+    return [str(db.get(CardVariant, r.card_variant_id).variant) for r in results]
+
+
+def test_rarity_codes_select_the_printing(db):
+    """The owner's spreadsheet records the printing as B / R / H in its Rarity column."""
+    set_row = _seed_sv8(db)
+    card = db.execute(select(Card).where(Card.set_id == set_row.id)).scalar_one()
+    db.add(CardVariant(card_id=card.id, variant=Variant.HOLOFOIL, is_canonical=False))
+    db.commit()
+    variants = _imported_variants(
+        db,
+        OWNER_HEADER
+        + "1,A,1,Surging Sparks,122,B,NM\n"
+        + "1,A,2,Surging Sparks,122,R,NM\n"
+        + "1,A,3,Surging Sparks,122,H,NM\n"
+        + "1,A,4,Surging Sparks,122,IR,NM\n",
+    )
+    assert variants == ["normal", "reverse_holofoil", "holofoil", "normal"]
+
+
+def test_reimport_corrects_the_printing_in_place(db):
+    """Slots imported before the codes were understood are fixed by importing the file again."""
+    _seed_sv8(db)
+    before = "Set,Card Num,Box,Row,Position\nSurging Sparks,122,1,A,1\nSurging Sparks,122,1,A,2\n"
+    assert _imported_variants(db, before) == ["normal", "normal"]
+    after = OWNER_HEADER + "1,A,1,Surging Sparks,122,R,NM\n1,A,2,Surging Sparks,122,B,NM\n"
+    _imported_variants(db, after)
+    items = db.execute(select(CollectionItem)).scalars().all()
+    by_slot = {i.storage_location: str(db.get(CardVariant, i.card_variant_id).variant)
+               for i in items}
+    assert by_slot == {"Box 1 - A1": "reverse_holofoil", "Box 1 - A2": "normal"}
+
+
+def test_r_means_rare_when_the_file_does_not_use_printing_codes(db):
+    _seed_sv8(db)
+    assert _imported_variants(db, "Set,Card Num,Rarity\nSurging Sparks,122,R\n") == ["normal"]
+
+
+def test_a_printing_column_wins_over_rarity_codes(db):
+    _seed_sv8(db)
+    content = (
+        "Set,Card Num,Rarity,Printing\n"
+        "Surging Sparks,122,B,Reverse Holo\n"
+        "Surging Sparks,122,R,Normal\n"
+    )
+    assert _imported_variants(db, content) == ["reverse_holofoil", "normal"]

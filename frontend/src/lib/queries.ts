@@ -25,6 +25,7 @@ import type {
   PortfolioSummaryOut,
   PortfolioValuePointOut,
   SealedProductOut,
+  MassEntryBatchOut,
   SensitivityIn,
   SensitivityOut,
   SetDetailOut,
@@ -197,6 +198,17 @@ export function useRunSimulation(goalId: number | undefined) {
         method: "POST",
         body: JSON.stringify(body),
       }),
+  });
+}
+
+/** Fetched when the shopping list is opened; always fresh, since it depends on what is owned. */
+export function useMassEntry(goalId: number | undefined, enabled: boolean) {
+  return useQuery({
+    queryKey: ["mass-entry", goalId],
+    queryFn: () => api<MassEntryBatchOut[]>(`/goals/${goalId}/export/mass-entry`),
+    enabled: enabled && goalId !== undefined,
+    staleTime: 0,
+    gcTime: 0,
   });
 }
 

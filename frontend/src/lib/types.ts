@@ -319,6 +319,14 @@ export interface SimulateResponseOut {
   uncovered_needed_price_sum: string;
 }
 
+export interface MassEntryBatchOut {
+  key: string;
+  label: string;
+  can_paste: boolean;
+  n_cards: number;
+  text: string;
+}
+
 export interface SensitivityIn {
   sealed_product_ids: Record<number, number>;
   n_trials?: number;

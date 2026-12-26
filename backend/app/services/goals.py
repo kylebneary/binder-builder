@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.ingest.printing_tags import printing_label
 from app.models import Card, CardVariant, CollectionItem, Goal, GoalItem, Set
-from app.models.enums import Condition, GoalType
+from app.models.enums import Condition, GoalType, Variant
 from app.services.cards import CardQuery, variant_ids
 from app.services.costs import CostParams, SinglesCostBreakdown, singles_cost
 from app.services.prices import get_current_prices
@@ -258,6 +258,9 @@ class NeedItem:
     ptcg_set_id: str = ""
     image_small: str | None = None
     variant_label: str | None = None  # tagged printings only, e.g. "Prerelease stamp"
+    is_canonical: bool = False
+    tcgplayer_sub_type_name: str | None = None
+    tcgplayer_set_code: str | None = None
 
 
 @dataclass(slots=True)
@@ -342,6 +345,9 @@ def get_goal_need_list(
                 ptcg_set_id=set_row.ptcg_set_id,
                 image_small=card.image_small,
                 variant_label=printing_label(str(variant.variant)),
+                is_canonical=variant.is_canonical,
+                tcgplayer_sub_type_name=variant.tcgplayer_sub_type_name,
+                tcgplayer_set_code=set_row.tcgplayer_set_code or set_row.ptcgo_code,
             )
         )
         if need > 0:
@@ -365,9 +371,67 @@ def get_goal_need_list(
     )
 
 
-def mass_entry_text(detail: GoalDetail) -> str:
-    """TCGplayer Mass Entry format: one '<qty> <card name>' line per still-needed item. Used by
-    both `bb goal export-mass-entry` and `GET /goals/{id}/export/mass-entry` so the formatting
-    logic lives in one place rather than duplicated between the CLI and the UI's download."""
-    lines = [f"{item.need_qty} {item.card_name}" for item in detail.items if item.need_qty > 0]
-    return "\n".join(lines) + ("\n" if lines else "")
+@dataclass(slots=True)
+class MassEntryBatch:
+    """One list to paste into TCGplayer Mass Entry, or (`can_paste` False) to look up by hand."""
+
+    key: str
+    label: str
+    can_paste: bool
+    n_cards: int
+    text: str
+
+
+_STANDARD_SUB_TYPES = ("Normal", "Holofoil")
+_BY_HAND_VARIANTS = (Variant.UNPRICED, Variant.SHADOWLESS_NORMAL, Variant.SHADOWLESS_HOLOFOIL)
+
+
+def _mass_entry_batch_key(item: NeedItem) -> tuple[str, str, bool]:
+    """(key, label, can_paste) of the batch an item belongs in."""
+    if (
+        item.variant_label is not None  # a tagged printing is its own TCGplayer product
+        or item.variant in _BY_HAND_VARIANTS  # unlinked, or sold under a different set code
+        or item.tcgplayer_sub_type_name is None
+        or item.tcgplayer_set_code is None
+    ):
+        return ("by_hand", "Search for these by hand", False)
+    if item.is_canonical and item.tcgplayer_sub_type_name in _STANDARD_SUB_TYPES:
+        return ("standard", "Normal and Holofoil", True)
+    sub_type = item.tcgplayer_sub_type_name
+    return (sub_type.lower().replace(" ", "-"), sub_type, True)
+
+
+def _mass_entry_line(item: NeedItem, can_paste: bool) -> str:
+    code = f" [{item.tcgplayer_set_code}]" if item.tcgplayer_set_code else f" ({item.set_name})"
+    line = f"{item.need_qty} {item.card_name}{code} {item.number}"
+    if can_paste:
+        return line
+    return f"{line} - {item.variant_label or item.variant.replace('_', ' ')}"
+
+
+def mass_entry_batches(detail: GoalDetail) -> list[MassEntryBatch]:
+    """Still-needed cards as TCGplayer Mass Entry lists: '<qty> <name> [<set code>] <number>'.
+
+    The format has no field for the printing -- it is a preference that applies to the whole
+    list -- so a card's normal and reverse holo cannot share one. Each printing gets its own
+    batch, pasted with that printing selected. Printings the format cannot name at all go in a
+    final by-hand batch rather than being exported as a line that would buy something else.
+    """
+    grouped: dict[tuple[str, str, bool], list[NeedItem]] = {}
+    for item in detail.items:
+        if item.need_qty > 0:
+            grouped.setdefault(_mass_entry_batch_key(item), []).append(item)
+
+    order = {"standard": 0, "by_hand": 2}
+    return [
+        MassEntryBatch(
+            key=key,
+            label=label,
+            can_paste=can_paste,
+            n_cards=sum(i.need_qty for i in items),
+            text="".join(_mass_entry_line(i, can_paste) + "\n" for i in items),
+        )
+        for (key, label, can_paste), items in sorted(
+            grouped.items(), key=lambda kv: (order.get(kv[0][0], 1), kv[0][0])
+        )
+    ]

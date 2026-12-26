@@ -97,6 +97,15 @@ PRINTING_ALIASES: dict[str, Variant] = {
 }
 
 
+# The owner's own spreadsheet has no printing column; its Rarity column carries the printing as a
+# one-letter code. B (the base print) needs no entry: it is the canonical printing, the default.
+# Codes that really are rarities (IR, SIR, UR...) have no entry either, for the same reason.
+RARITY_PRINTING_CODES: dict[str, str] = {
+    "R": "reverse holo",
+    "H": "holo",
+}
+
+
 @dataclass(slots=True)
 class ParsedRow:
     line_number: int
@@ -176,16 +185,40 @@ def detect_columns(fieldnames: Sequence[str]) -> dict[str, str]:
     return mapping
 
 
+def _rarity_code_column(columns: dict[str, str], raw_rows: list[dict]) -> str | None:
+    """The Rarity column, if this file uses it for printing codes.
+
+    "R" means Rare in most tools' exports, so the codes are only trusted when there is no real
+    printing column and the file also uses "B", which is not a rarity anywhere.
+    """
+    if "printing" in columns or not raw_rows:
+        return None
+    column = next((c for c in raw_rows[0] if c and c.strip().lower() == "rarity"), None)
+    if column is None:
+        return None
+    uses_codes = any((r.get(column) or "").strip().upper() == "B" for r in raw_rows)
+    return column if uses_codes else None
+
+
 def parse_csv(content: str) -> tuple[dict[str, str], list[ParsedRow]]:
     reader = csv.DictReader(io.StringIO(content))
     columns = detect_columns(reader.fieldnames or [])
+    raw_rows = list(reader)
+    code_column = _rarity_code_column(columns, raw_rows)
+    if code_column is not None:
+        columns["printing"] = code_column
 
     def get(row: dict, field: str) -> str | None:
         col = columns.get(field)
         return row.get(col) if col else None
 
+    def printing(row: dict) -> str | None:
+        if code_column is None:
+            return get(row, "printing")
+        return RARITY_PRINTING_CODES.get((row.get(code_column) or "").strip().upper())
+
     rows: list[ParsedRow] = []
-    for line_number, raw_row in enumerate(reader, start=2):  # header is line 1
+    for line_number, raw_row in enumerate(raw_rows, start=2):  # header is line 1
         rows.append(
             ParsedRow(
                 line_number=line_number,
@@ -193,7 +226,7 @@ def parse_csv(content: str) -> tuple[dict[str, str], list[ParsedRow]]:
                 set_code=get(raw_row, "set_code"),
                 number=get(raw_row, "number"),
                 name=get(raw_row, "name"),
-                printing=get(raw_row, "printing"),
+                printing=printing(raw_row),
                 condition=(get(raw_row, "condition") or "NM").strip().upper() or "NM",
                 quantity=_parse_int(get(raw_row, "quantity")),
                 price=_parse_price(get(raw_row, "price")),

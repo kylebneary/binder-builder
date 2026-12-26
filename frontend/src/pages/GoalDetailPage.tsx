@@ -12,6 +12,7 @@ import {
 } from "../lib/queries";
 import { formatMoney, formatPrice } from "../lib/types";
 import { variantLabel } from "../lib/variants";
+import ShoppingListPanel from "../components/ShoppingListPanel";
 import {
   Button,
   ButtonLink,
@@ -74,7 +75,7 @@ export default function GoalDetailPage() {
   const editItems = useEditGoalItems(id);
   const convert = useConvertGoalToCustom();
   const resync = useResyncGoal();
-  const [exporting, setExporting] = useState(false);
+  const [showList, setShowList] = useState(false);
   const [show, setShow] = useState<"needed" | "all">("needed");
   const [binderId, setBinderId] = useState<number | "">("");
 
@@ -85,25 +86,6 @@ export default function GoalDetailPage() {
   const needed = goal.items.filter((i) => i.need_qty > 0);
   const rows = show === "needed" ? needed : goal.items;
   const multiSet = new Set(goal.items.map((i) => i.ptcg_set_id)).size > 1;
-
-  async function exportMassEntry() {
-    if (!goal) return;
-    setExporting(true);
-    try {
-      const res = await fetch(`/api/v1/goals/${goal.id}/export/mass-entry`);
-      if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
-      const text = await res.text();
-      const blob = new Blob([text], { type: "text/plain" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${goal.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}-mass-entry.txt`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } finally {
-      setExporting(false);
-    }
-  }
 
   function describeValue(key: string, value: unknown): string {
     const values = Array.isArray(value) ? value : [value];
@@ -143,10 +125,10 @@ export default function GoalDetailPage() {
         )}
         <Button
           variant="secondary"
-          onClick={exportMassEntry}
-          disabled={exporting || needed.length === 0}
+          onClick={() => setShowList((open) => !open)}
+          disabled={needed.length === 0}
         >
-          {exporting ? "Exporting..." : "Export shopping list"}
+          {showList ? "Hide shopping list" : "Export shopping list"}
         </Button>
         <Button
           variant="danger"
@@ -156,6 +138,8 @@ export default function GoalDetailPage() {
           Delete
         </Button>
       </PageHeader>
+
+      {showList && <ShoppingListPanel goalId={goal.id} name={goal.name} />}
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <Stat label="Cards needed" value={String(goal.cost.n_cards)} />

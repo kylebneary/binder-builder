@@ -1,9 +1,13 @@
 """Caching + persistence for simulation runs (docs/02-data-model.md's `simulation_run` table).
 
-Cache key = (goal, strategy, params, n_trials, seed, price_date, profile_version), per
+Cache key = (goal, strategy, params, n_trials, seed, price_date, profile_version, inputs), per
 docs/04-optimizer-spec.md's "Cache aggressively... hash that tuple and memoise" -- one row per
 evaluated strategy point, not one row per search invocation, so re-running a search that revisits
-an already-evaluated (strategy, params, price date) combination is free.
+an already-evaluated point is free.
+
+`inputs` is a hash of the arrays handed to the simulator: which cards are still needed, their
+prices, and the sealed products in the strategy. Owning a new card, editing the goal, or
+reclassifying a sealed product changes it, so none of those can return an outdated answer.
 """
 import hashlib
 import json
@@ -11,6 +15,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import date
 from decimal import Decimal
 
+import numpy as np
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -28,6 +33,10 @@ from app.sim.optimizer import sensitivity as sim_sensitivity
 from app.sim.types import BoxSpec, CardPool, CostParams, SimResult, Strategy
 
 
+class UnsimulatableStrategyError(ValueError):
+    """The strategy names a sealed product that cannot be simulated, e.g. one with no price."""
+
+
 def _cost_params_dict(params: CostParams) -> dict:
     return asdict(params)
 
@@ -40,6 +49,7 @@ def compute_cache_key(
     seed: int,
     price_date: str,
     profile_version: str,
+    inputs_hash: str,
 ) -> str:
     payload = {
         "goal_id": goal_id,
@@ -49,9 +59,31 @@ def compute_cache_key(
         "seed": seed,
         "price_date": price_date,
         "profile_version": profile_version,
+        "inputs": inputs_hash,
     }
     blob = json.dumps(payload, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _pool_hash(pool: CardPool) -> str:
+    h = hashlib.sha256()
+    for array in (
+        pool.variant_ids, pool.needed, pool.prices, pool.rarity_index, pool.variant_index
+    ):
+        h.update(array.tobytes())
+        h.update(b"|")
+    h.update(json.dumps([pool.rarities, pool.variants]).encode("utf-8"))
+    return h.hexdigest()
+
+
+def _inputs_hash(pool_hash: str, strategy: Strategy, boxes: dict[int, BoxSpec]) -> str:
+    """Pull rates are covered by `profile_version`; this adds the rest of what the simulator
+    sees. Only the strategy's own products count, so picking different products to compare does
+    not invalidate results they play no part in."""
+    products = [
+        [pid, boxes[pid].packs_per_box, boxes[pid].unit_price] for pid in sorted(strategy.units)
+    ]
+    return hashlib.sha256(json.dumps([pool_hash, products]).encode("utf-8")).hexdigest()
 
 
 def _sim_result_dict(result: SimResult) -> dict:
@@ -72,6 +104,12 @@ def _sim_result_dict(result: SimResult) -> dict:
     }
 
 
+def _sim_result_from_dict(data: dict) -> SimResult:
+    fields = {k: v for k, v in data.items() if not k.startswith("histogram_")}
+    histogram = (np.array(data["histogram_counts"]), np.array(data["histogram_edges"]))
+    return SimResult(histogram=histogram, **fields)
+
+
 def _latest_price_date(db: Session) -> str:
     """The daily price job ingests the whole catalogue in one batch (CLAUDE.md), so the global
     max `observed_on` is a fair proxy for "today's price snapshot date" -- falls back to today
@@ -86,6 +124,10 @@ def _load_primary_profile(db: Session, set_id: int) -> PullRateProfile | None:
             PullRateProfile.set_id == set_id, PullRateProfile.is_default.is_(True)
         )
     ).scalars().first()
+
+
+def _profile_version(profile: PullRateProfile) -> str:
+    return f"{profile.id}:{profile.updated_at.isoformat()}"
 
 
 def _resolve_boxes(
@@ -128,50 +170,101 @@ def _resolve_boxes(
         price = sealed_unit_price(db, p)
         box = build_box_spec(db, p, pool, price)
         if box is None:
-            unsimulatable.append(
-                {"sealed_product_id": p.id, "name": p.name, "reason": "no packs_per_unit"}
-            )
+            reason = "no current price" if p.packs_per_unit else "no packs_per_unit"
+            unsimulatable.append({"sealed_product_id": p.id, "name": p.name, "reason": reason})
             continue
         boxes[p.id] = box
     return boxes, unsimulatable
 
 
-def _get_or_store(
-    db: Session,
-    goal_id: int,
-    strategy: Strategy,
-    params: CostParams,
-    n_trials: int,
-    seed: int,
-    price_date: str,
-    profile_version: str,
-    result: SimResult,
-) -> SimulationRun:
-    cache_key = compute_cache_key(
-        goal_id, strategy, params, n_trials, seed, price_date, profile_version
+def _require_simulatable(
+    strategy: Strategy, boxes: dict[int, BoxSpec], unsimulatable: list[dict]
+) -> None:
+    missing = sorted(set(strategy.units) - set(boxes))
+    if not missing:
+        return
+    reasons = {u["sealed_product_id"]: f"{u['name']} ({u['reason']})" for u in unsimulatable}
+    raise UnsimulatableStrategyError(
+        "Cannot simulate: "
+        + ", ".join(reasons.get(pid, f"sealed product {pid} (not in this set)") for pid in missing)
     )
-    existing = db.execute(
-        select(SimulationRun).where(SimulationRun.cache_key == cache_key)
-    ).scalar_one_or_none()
-    if existing is not None:
-        return existing
 
-    run = SimulationRun(
-        goal_id=goal_id,
-        params_json=_cost_params_dict(params),
-        strategy_json=dict(sorted(strategy.units.items())),
-        n_trials=n_trials,
-        seed=seed,
-        price_date=price_date,
-        profile_version=profile_version,
-        engine_version="0.1.0",
-        cache_key=cache_key,
-        results_json=_sim_result_dict(result),
-    )
-    db.add(run)
-    db.commit()
-    db.refresh(run)
-    return run
+
+class _RunCache:
+    """`simulate`, reading and writing `simulation_run` rows. Matches `simulate`'s signature so
+    `sim.optimizer.search` can use it directly.
+
+    Rows are keyed by the trial count they really ran at: a search ranks most candidates at a
+    coarse count, and storing those as full-precision runs would mislabel them. The caller
+    commits.
+    """
+
+    def __init__(
+        self, db: Session, goal_id: int, price_date: str, profile_version: str, pool: CardPool
+    ) -> None:
+        self.db = db
+        self.goal_id = goal_id
+        self.price_date = price_date
+        self.profile_version = profile_version
+        self.pool_hash = _pool_hash(pool)
+        self.runs: dict[str, SimulationRun] = {}
+
+    def _key(
+        self,
+        strategy: Strategy,
+        boxes: dict[int, BoxSpec],
+        params: CostParams,
+        n_trials: int,
+        seed: int,
+    ) -> str:
+        return compute_cache_key(
+            self.goal_id, strategy, params, n_trials, seed, self.price_date,
+            self.profile_version, _inputs_hash(self.pool_hash, strategy, boxes),
+        )
+
+    def run(
+        self,
+        strategy: Strategy,
+        pool: CardPool,
+        boxes: dict[int, BoxSpec],
+        params: CostParams,
+        n_trials: int = 20_000,
+        seed: int = 0,
+    ) -> SimulationRun:
+        key = self._key(strategy, boxes, params, n_trials, seed)
+        run = self.runs.get(key) or self.db.execute(
+            select(SimulationRun).where(SimulationRun.cache_key == key)
+        ).scalars().first()
+        if run is None:
+            result = simulate(strategy, pool, boxes, params, n_trials=n_trials, seed=seed)
+            run = SimulationRun(
+                goal_id=self.goal_id,
+                params_json=_cost_params_dict(params),
+                strategy_json=dict(sorted(strategy.units.items())),
+                n_trials=n_trials,
+                seed=seed,
+                price_date=self.price_date,
+                profile_version=self.profile_version,
+                engine_version="0.1.0",
+                cache_key=key,
+                results_json=_sim_result_dict(result),
+            )
+            self.db.add(run)
+            self.db.flush()
+        self.runs[key] = run
+        return run
+
+    def simulate(
+        self,
+        strategy: Strategy,
+        pool: CardPool,
+        boxes: dict[int, BoxSpec],
+        params: CostParams,
+        n_trials: int = 20_000,
+        seed: int = 0,
+    ) -> SimResult:
+        run = self.run(strategy, pool, boxes, params, n_trials=n_trials, seed=seed)
+        return _sim_result_from_dict(run.results_json)
 
 
 def run_and_cache(
@@ -191,16 +284,17 @@ def run_and_cache(
 
     collection = get_or_create_default_collection(db)
     pool_result = build_card_pool(db, goal.set_id, profile, goal_id, collection.id)
-    boxes, _unsimulatable = _resolve_boxes(
-        db, goal.set_id, profile, pool_result.pool, set(strategy.units.keys()) or None
+    boxes, unsimulatable = _resolve_boxes(
+        db, goal.set_id, profile, pool_result.pool, set(strategy.units)
     )
-    result = simulate(strategy, pool_result.pool, boxes, params, n_trials=n_trials, seed=seed)
-
-    price_date = _latest_price_date(db)
-    profile_version = f"{profile.id}:{profile.updated_at.isoformat()}"
-    return _get_or_store(
-        db, goal_id, strategy, params, n_trials, seed, price_date, profile_version, result
+    _require_simulatable(strategy, boxes, unsimulatable)
+    cache = _RunCache(
+        db, goal_id, _latest_price_date(db), _profile_version(profile), pool_result.pool
     )
+    run = cache.run(strategy, pool_result.pool, boxes, params, n_trials=n_trials, seed=seed)
+    db.commit()
+    db.refresh(run)
+    return run
 
 
 @dataclass(slots=True)
@@ -232,16 +326,20 @@ def run_search_and_cache(
         db, goal.set_id, profile, pool_result.pool, sealed_product_ids
     )
 
-    ranked = search(objective, pool_result.pool, boxes, params, n_trials=n_trials, seed=seed)
-
-    price_date = _latest_price_date(db)
-    profile_version = f"{profile.id}:{profile.updated_at.isoformat()}"
+    cache = _RunCache(
+        db, goal_id, _latest_price_date(db), _profile_version(profile), pool_result.pool
+    )
+    ranked = search(
+        objective, pool_result.pool, boxes, params, n_trials=n_trials, seed=seed,
+        simulate_fn=cache.simulate,
+    )
     runs = [
-        _get_or_store(
-            db, goal_id, strategy, params, n_trials, seed, price_date, profile_version, result
+        cache.run(
+            strategy, pool_result.pool, boxes, params, n_trials=result.n_trials, seed=seed
         )
         for strategy, result in ranked
     ]
+    db.commit()
     return SearchAndCacheResult(
         runs=runs,
         unsimulatable=unsimulatable,
@@ -283,9 +381,10 @@ def run_sensitivity(
     high_pool_result = build_card_pool(
         db, goal.set_id, profile, goal_id, collection.id, price_field="high"
     )
-    boxes, _unsimulatable = _resolve_boxes(
-        db, goal.set_id, profile, pool_result.pool, set(strategy.units.keys()) or None
+    boxes, unsimulatable = _resolve_boxes(
+        db, goal.set_id, profile, pool_result.pool, set(strategy.units)
     )
+    _require_simulatable(strategy, boxes, unsimulatable)
 
     return sim_sensitivity(
         strategy,

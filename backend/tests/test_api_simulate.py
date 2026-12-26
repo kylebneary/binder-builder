@@ -122,7 +122,7 @@ def test_list_sealed_products_404_for_missing_set(client):
     assert r.status_code == 404
 
 
-def test_export_goal_mass_entry_returns_plain_text(client):
+def test_export_goal_mass_entry_returns_batches(client):
     r = client.get("/api/v1/sets/sv8")
     set_id = r.json()["id"]
     r = client.post(
@@ -133,8 +133,16 @@ def test_export_goal_mass_entry_returns_plain_text(client):
 
     r = client.get(f"/api/v1/goals/{goal_id}/export/mass-entry")
     assert r.status_code == 200
-    assert r.headers["content-type"].startswith("text/plain")
-    assert r.text == "1 Charizard\n"
+    # The seeded set has no set code, so the card cannot go in a pasteable list.
+    assert r.json() == [
+        {
+            "key": "by_hand",
+            "label": "Search for these by hand",
+            "can_paste": False,
+            "n_cards": 1,
+            "text": "1 Charizard (Surging Sparks) 1 - holofoil\n",
+        }
+    ]
 
 
 def test_export_goal_mass_entry_404_for_missing_goal(client):

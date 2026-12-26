@@ -4,11 +4,16 @@ The objective is a simulation output and is not linear -- do not reach for an MI
 Grid search for <=2 product types (typically <400 simulations); greedy marginal analysis beyond.
 Always evaluate and report the singles-only baseline alongside the winner.
 """
+from collections.abc import Callable
 from dataclasses import replace
 from enum import StrEnum
 
 from app.sim.montecarlo import simulate
 from app.sim.types import BoxSpec, CardPool, CostParams, SimResult, Strategy
+
+# `simulate`'s signature. Searches take one so the service layer can pass a memoised version;
+# this module stays unaware of any cache.
+SimulateFn = Callable[..., SimResult]
 
 
 class Objective(StrEnum):
@@ -72,12 +77,13 @@ def _k_max_for_product(
     n_trials: int,
     seed: int,
     hard_cap: int = 20,
+    simulate_fn: SimulateFn = simulate,
 ) -> int:
     """The quantity at which completion clears 99%, or a hard cap binds first."""
     k = 0
     while k < hard_cap:
         k += 1
-        result = simulate(
+        result = simulate_fn(
             Strategy(units={product_id: k}), pool, boxes, params, n_trials=n_trials, seed=seed
         )
         if result.p_complete_from_sealed >= 0.99:
@@ -92,17 +98,24 @@ def _grid_candidates(
     params: CostParams,
     n_trials: int,
     seed: int,
+    simulate_fn: SimulateFn = simulate,
 ) -> list[Strategy]:
     if not product_ids:
         return []
     if len(product_ids) == 1:
         pid = product_ids[0]
-        k_max = _k_max_for_product(pid, boxes, pool, params, n_trials, seed)
+        k_max = _k_max_for_product(
+            pid, boxes, pool, params, n_trials, seed, simulate_fn=simulate_fn
+        )
         return [Strategy(units={pid: k}) for k in range(1, k_max + 1)]
 
     pid_a, pid_b = product_ids[0], product_ids[1]
-    k_max_a = _k_max_for_product(pid_a, boxes, pool, params, n_trials, seed)
-    k_max_b = _k_max_for_product(pid_b, boxes, pool, params, n_trials, seed)
+    k_max_a = _k_max_for_product(
+        pid_a, boxes, pool, params, n_trials, seed, simulate_fn=simulate_fn
+    )
+    k_max_b = _k_max_for_product(
+        pid_b, boxes, pool, params, n_trials, seed, simulate_fn=simulate_fn
+    )
     return [
         Strategy(units={k: v for k, v in ((pid_a, a), (pid_b, b)) if v > 0})
         for a in range(k_max_a + 1)
@@ -122,12 +135,13 @@ def _greedy_candidates(
     budget: float | None,
     confidence: float,
     max_rounds: int = 30,
+    simulate_fn: SimulateFn = simulate,
 ) -> list[Strategy]:
     """Repeatedly add the unit with the best marginal objective improvement; stop when nothing
     improves. Followed by a +-1 local-search polish on the result."""
     current = Strategy()
     current_key = _objective_key(
-        objective, simulate(current, pool, boxes, params, n_trials=n_trials, seed=seed), budget,
+        objective, simulate_fn(current, pool, boxes, params, n_trials=n_trials, seed=seed), budget,
         confidence,
     )
     history = [Strategy(units=dict(current.units))]
@@ -138,7 +152,7 @@ def _greedy_candidates(
             trial_units = dict(current.units)
             trial_units[pid] = trial_units.get(pid, 0) + 1
             trial_strategy = Strategy(units=trial_units)
-            result = simulate(trial_strategy, pool, boxes, params, n_trials=n_trials, seed=seed)
+            result = simulate_fn(trial_strategy, pool, boxes, params, n_trials=n_trials, seed=seed)
             key = _objective_key(objective, result, budget, confidence)
             if key < current_key:
                 current_key = key
@@ -165,6 +179,7 @@ def search(
     seed: int = 0,
     budget: float | None = None,
     confidence: float = 0.9,
+    simulate_fn: SimulateFn = simulate,
 ) -> list[tuple[Strategy, SimResult]]:
     """Return ranked (strategy, result), best first. Always includes the singles-only baseline.
 
@@ -172,17 +187,21 @@ def search(
     (<=5,000) for speed; the top few candidates (and the baseline) are re-simulated at the full
     requested `n_trials` before the final ranking is returned. This is a real precision
     trade-off, not a silent one -- coarse-phase noise could occasionally misorder two very close
-    candidates before the refinement pass corrects it.
+    candidates before the refinement pass corrects it. Each `SimResult.n_trials` says which
+    precision that row was run at.
     """
     coarse_trials = min(n_trials, 5_000)
     product_ids = list(boxes.keys())
 
     candidates = [Strategy()]
     if len(product_ids) <= 2:
-        candidates += _grid_candidates(product_ids, boxes, pool, params, coarse_trials, seed)
+        candidates += _grid_candidates(
+            product_ids, boxes, pool, params, coarse_trials, seed, simulate_fn
+        )
     else:
         candidates += _greedy_candidates(
-            product_ids, boxes, pool, params, coarse_trials, seed, objective, budget, confidence
+            product_ids, boxes, pool, params, coarse_trials, seed, objective, budget, confidence,
+            simulate_fn=simulate_fn,
         )
 
     seen: set[tuple[tuple[int, int], ...]] = set()
@@ -195,7 +214,7 @@ def search(
         unique.append(s)
 
     coarse_results = [
-        (s, simulate(s, pool, boxes, params, n_trials=coarse_trials, seed=seed)) for s in unique
+        (s, simulate_fn(s, pool, boxes, params, n_trials=coarse_trials, seed=seed)) for s in unique
     ]
     coarse_results.sort(key=lambda pair: _objective_key(objective, pair[1], budget, confidence))
 
@@ -203,7 +222,7 @@ def search(
     for s, _ in coarse_results[:3]:
         to_refine[_strategy_key(s)] = s
     refined = {
-        key: simulate(s, pool, boxes, params, n_trials=n_trials, seed=seed)
+        key: simulate_fn(s, pool, boxes, params, n_trials=n_trials, seed=seed)
         for key, s in to_refine.items()
     }
 

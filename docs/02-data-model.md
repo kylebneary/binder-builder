@@ -32,6 +32,7 @@ price_point  (keyed by tcgplayer_product_id + sub_type_name; joined, not FK'd)
 | id | PK | |
 | ptcg_set_id | text unique | pokemontcg.io id, e.g. `sv8` |
 | tcgplayer_group_id | int unique null | tcgcsv `groupId`; null until mapped |
+| tcgplayer_set_code | text null | tcgcsv group `abbreviation`, the code Mass Entry expects; filled by `bb ingest prices` |
 | name, series | text | |
 | printed_total, total | int | `printed_total` excludes secret rares; `total` includes them |
 | release_date | date | |

@@ -1,7 +1,6 @@
 from dataclasses import replace
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import PlainTextResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db
@@ -12,6 +11,7 @@ from app.api.schemas import (
     GoalItemsEditIn,
     GoalItemsEditOut,
     GoalOut,
+    MassEntryBatchOut,
     RankedStrategyOut,
     SensitivityIn,
     SensitivityOut,
@@ -26,7 +26,11 @@ from app.services import goals as goals_service
 from app.services.cards import variant_ids
 from app.services.collection import get_or_create_default_collection
 from app.services.goals import GoalEditError, GoalTypeError
-from app.services.simulation_runs import run_search_and_cache, run_sensitivity
+from app.services.simulation_runs import (
+    UnsimulatableStrategyError,
+    run_search_and_cache,
+    run_sensitivity,
+)
 from app.sim.optimizer import Objective
 from app.sim.types import CostParams, Strategy
 
@@ -190,17 +194,23 @@ def sensitivity_goal(
         result = run_sensitivity(
             db, goal_id, strategy, params, n_trials=body.n_trials, seed=body.seed
         )
+    except UnsimulatableStrategyError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     return SensitivityOut(**result)
 
 
-@router.get("/{goal_id}/export/mass-entry", response_class=PlainTextResponse)
-def export_goal_mass_entry(goal_id: int, db: Session = Depends(get_db)) -> str:
-    """Still-needed cards in TCGplayer Mass Entry format (one '<qty> <name>' line per card)."""
+@router.get("/{goal_id}/export/mass-entry", response_model=list[MassEntryBatchOut])
+def export_goal_mass_entry(
+    goal_id: int, db: Session = Depends(get_db)
+) -> list[MassEntryBatchOut]:
+    """Still-needed cards as TCGplayer Mass Entry lists, one per printing to select there."""
     collection = get_or_create_default_collection(db)
     detail = goals_service.get_goal_need_list(db, goal_id, collection.id)
     if detail is None:
         raise HTTPException(status_code=404, detail=f"Goal {goal_id} not found")
-    return goals_service.mass_entry_text(detail)
+    return [
+        MassEntryBatchOut.model_validate(b) for b in goals_service.mass_entry_batches(detail)
+    ]

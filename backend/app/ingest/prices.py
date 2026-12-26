@@ -371,6 +371,19 @@ def resolve_group_set_pairs(
     return [(g, None) for g in all_group_ids()]
 
 
+def sync_set_codes(db: Session, groups: list[dict]) -> int:
+    """Copy tcgcsv's group `abbreviation` onto each linked Set. Returns how many changed."""
+    codes = {g["groupId"]: g.get("abbreviation") for g in groups}
+    changed = 0
+    for set_row in db.execute(select(Set).where(Set.tcgplayer_group_id.is_not(None))).scalars():
+        code = codes.get(set_row.tcgplayer_group_id)
+        if code and set_row.tcgplayer_set_code != code:
+            set_row.tcgplayer_set_code = code
+            changed += 1
+    db.commit()
+    return changed
+
+
 def ingest_group_prices(
     db: Session,
     source: TcgCsvPriceSource,
