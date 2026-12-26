@@ -5,6 +5,7 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
+import httpx
 import typer
 from rich.console import Console
 from sqlalchemy import func, select
@@ -17,7 +18,7 @@ from app.db import SessionLocal
 from app.ingest.cards import ingest_sets_and_cards
 from app.ingest.pokemontcg import PokemonTcgCardSource
 from app.ingest.pokemontcg_github import PokemonTcgGithubMirrorSource
-from app.ingest.prices import ingest_group_prices, resolve_group_set_pairs
+from app.ingest.prices import ingest_group_prices, resolve_group_set_pairs, sync_set_codes
 from app.ingest.pullrates import load_pull_rate_profiles, sync_pull_rates_to_db
 from app.ingest.sealed_map import (
     load_sealed_map,
@@ -169,6 +170,12 @@ def ingest_prices(
             )
 
         results = ingest_group_prices(db, source, observed_on, pairs)
+        # After the ingest, which is what links a set to its group on a paired --group/--set run.
+        # A failure here only costs the shopping list its set codes, so it doesn't fail the run.
+        try:
+            sync_set_codes(db, source.client.fetch_groups())
+        except httpx.HTTPError as exc:
+            console.print(f"[yellow]Could not refresh TCGplayer set codes: {exc}[/yellow]")
     finally:
         source.client.close()
         db.close()
@@ -632,11 +639,12 @@ def goal_need_list(goal_id: int) -> None:
 def goal_export_mass_entry(
     goal_id: int,
     path: str | None = typer.Option(
-        None, "--path", help="Write to this file instead of printing to stdout."
+        None,
+        "--path",
+        help="Write files instead of printing: list.txt becomes list-standard.txt and so on.",
     ),
 ) -> None:
-    """Export a goal's still-needed cards in TCGplayer Mass Entry format (one '<qty> <name>'
-    line per card)."""
+    """Export a goal's still-needed cards as TCGplayer Mass Entry lists, one per printing."""
     db = SessionLocal()
     try:
         collection = get_or_create_default_collection(db)
@@ -648,12 +656,16 @@ def goal_export_mass_entry(
         console.print(f"[red]No goal with id {goal_id}.[/red]")
         raise typer.Exit(code=1)
 
-    text = goals_service.mass_entry_text(detail)
-    if path:
-        Path(path).write_text(text, encoding="utf-8")
-        console.print(f"Wrote {path}")
-    else:
-        console.print(text, end="")
+    for batch in goals_service.mass_entry_batches(detail):
+        if path:
+            target = Path(path)
+            target = target.with_name(f"{target.stem}-{batch.key}{target.suffix or '.txt'}")
+            target.write_text(batch.text, encoding="utf-8")
+            console.print(f"Wrote {target} ({batch.label}, {batch.n_cards} cards)")
+        else:
+            console.print(f"# {batch.label} ({batch.n_cards} cards)", style="bold")
+            # markup=False: rich would otherwise swallow "[SSP]" as a style tag.
+            console.print(batch.text, markup=False, highlight=False, soft_wrap=True)
 
 
 @sim_app.command("run")

@@ -329,6 +329,16 @@ class SimResultOut(BaseModel):
     histogram_edges: list[float]
 
 
+class MassEntryBatchOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    key: str
+    label: str
+    can_paste: bool
+    n_cards: int
+    text: str
+
+
 class RankedStrategyOut(BaseModel):
     simulation_run_id: int
     strategy: StrategyOut

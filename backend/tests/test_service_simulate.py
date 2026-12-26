@@ -264,6 +264,19 @@ def test_build_box_spec_returns_none_without_packs_per_unit(db):
     assert build_box_spec(db, sealed, result.pool, unit_price=None) is None
 
 
+def test_build_box_spec_returns_none_without_a_price(db):
+    seeded = _seed(db)
+    result = build_card_pool(
+        db, seeded["set"].id, seeded["profile"], seeded["goal"].id, seeded["collection"].id
+    )
+    sealed = SealedProduct(
+        set_id=seeded["set"].id, tcgplayer_product_id=2003, name="Unpriced Box", packs_per_unit=36
+    )
+    db.add(sealed)
+    db.commit()
+    assert build_box_spec(db, sealed, result.pool, unit_price=None) is None
+
+
 def test_build_box_spec_builds_pack_and_slots(db):
     seeded = _seed(db)
     result = build_card_pool(
@@ -304,7 +317,7 @@ def test_build_box_spec_maps_box_constraints_to_guarantees(db):
     )
     db.add(sealed)
     db.commit()
-    box = build_box_spec(db, sealed, result.pool, unit_price=None)
+    box = build_box_spec(db, sealed, result.pool, unit_price=Decimal("100.00"))
     assert box is not None
     rare_idx = result.pool.rarities.index("Rare")
     assert box.guarantees == {rare_idx: (3, 3)}

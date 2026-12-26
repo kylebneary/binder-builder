@@ -188,14 +188,15 @@ def resolve_pull_rate_profile(db: Session, sealed_product: SealedProduct) -> Pul
 def build_box_spec(
     db: Session, sealed_product: SealedProduct, pool: CardPool, unit_price: Decimal | None
 ) -> BoxSpec | None:
-    """None if this product can't be simulated -- no known pack count or no resolvable profile.
-    The caller must report that, never guess a pack count or profile.
+    """None if this product can't be simulated -- no known pack count, no current price, or no
+    resolvable profile. The caller must report that, never guess. An unpriced product in
+    particular must not default to $0: a free pack wins every search.
 
     `pool` must have been built from the same profile this resolves to (via `build_card_pool`
     against `resolve_pull_rate_profile(db, sealed_product)`) -- this function only maps that
     profile's rows into `PackSpec`/`BoxSpec`, it doesn't re-derive pool scope.
     """
-    if not sealed_product.packs_per_unit:
+    if not sealed_product.packs_per_unit or not unit_price:
         return None
     profile = resolve_pull_rate_profile(db, sealed_product)
     if profile is None:
@@ -230,7 +231,7 @@ def build_box_spec(
     return BoxSpec(
         packs_per_box=sealed_product.packs_per_unit,
         pack=pack,
-        unit_price=float(unit_price) if unit_price is not None else 0.0,
+        unit_price=float(unit_price),
         guarantees=guarantees,
     )
 

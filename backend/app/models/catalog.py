@@ -32,6 +32,9 @@ class Set(Base, TimestampMixin):
     total: Mapped[int | None]
     release_date: Mapped[date | None] = mapped_column(Date)
     ptcgo_code: Mapped[str | None] = mapped_column(String(16))
+    # TCGplayer's own code for the set (tcgcsv group `abbreviation`), which Mass Entry expects.
+    # Usually equals ptcgo_code, but subsets sold as their own group have a code of their own.
+    tcgplayer_set_code: Mapped[str | None] = mapped_column(String(32))
     symbol_url: Mapped[str | None] = mapped_column(String(512))
     logo_url: Mapped[str | None] = mapped_column(String(512))
 

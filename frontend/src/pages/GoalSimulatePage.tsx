@@ -141,7 +141,8 @@ export default function GoalSimulatePage() {
           ) : (
             <div className="max-h-72 space-y-0.5 overflow-y-auto rounded-lg border border-line p-1">
               {products.map((p) => {
-                const disabled = !p.has_pull_rate_profile;
+                const unpriced = parseMoney(p.market_price) === null;
+                const disabled = !p.has_pull_rate_profile || unpriced;
                 return (
                   <label
                     key={p.id}
@@ -158,7 +159,9 @@ export default function GoalSimulatePage() {
                         className="h-3.5 w-3.5 flex-none accent-[var(--accent)]"
                       />
                       <span className="truncate text-ink-2">{p.name}</span>
-                      {disabled && <Tag>NO PULL RATES</Tag>}
+                      {disabled && (
+                        <Tag>{p.has_pull_rate_profile ? "NO PRICE" : "NO PULL RATES"}</Tag>
+                      )}
                     </span>
                     <span className="flex-none font-mono text-[12px] text-ink-3">
                       {formatMoney(p.market_price)}

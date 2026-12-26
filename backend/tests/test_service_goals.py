@@ -12,7 +12,7 @@ from app.services.goals import (
     delete_goal,
     edit_goal_items,
     get_goal_need_list,
-    mass_entry_text,
+    mass_entry_batches,
     resync_goal,
 )
 
@@ -225,24 +225,79 @@ def test_delete_goal(db):
     assert delete_goal(db, goal.id) is False
 
 
-def test_mass_entry_text_lists_only_still_needed_items(db):
+def _link_to_tcgplayer(db, set_row, *cards) -> None:
+    """Give `_seed`'s variants the TCGplayer fields the price ingest would."""
+    set_row.tcgplayer_set_code = "SSP"
+    for n, variant in enumerate(v for c in cards for v in c.variants):
+        variant.tcgplayer_product_id = 900000 + n
+        variant.tcgplayer_sub_type_name = {
+            Variant.NORMAL: "Normal",
+            Variant.HOLOFOIL: "Holofoil",
+            Variant.REVERSE_HOLOFOIL: "Reverse Holofoil",
+        }[variant.variant]
+    db.commit()
+
+
+def test_mass_entry_lists_only_still_needed_items_with_set_and_number(db):
     set_row, diglett, dugtrio, collection = _seed(db)
+    _link_to_tcgplayer(db, set_row, diglett, dugtrio)
     goal = create_goal(db, "Surging Sparks set", GoalType.SET, set_id=set_row.id)
-    owned_variant = next(v for v in diglett.variants if v.is_canonical)
-    db.add(CollectionItem(collection_id=collection.id, card_variant_id=owned_variant.id, quantity=1))
+    owned = next(v for v in diglett.variants if v.is_canonical)
+    db.add(CollectionItem(collection_id=collection.id, card_variant_id=owned.id, quantity=1))
     db.commit()
 
     detail = get_goal_need_list(db, goal.id, collection.id)
     assert detail is not None
-    text = mass_entry_text(detail)
-
-    lines = text.splitlines()
-    assert len(lines) == 1  # diglett is fully owned, dugtrio is still needed
-    assert lines[0] == f"1 {dugtrio.name}"
-    assert text.endswith("\n")
+    [batch] = mass_entry_batches(detail)  # diglett is owned, dugtrio is still needed
+    assert (batch.key, batch.can_paste, batch.n_cards) == ("standard", True, 1)
+    assert batch.text == "1 Alolan Dugtrio [SSP] 123\n"
 
 
-def test_mass_entry_text_empty_when_nothing_needed(db):
+def test_mass_entry_separates_reverse_holos(db):
+    set_row, diglett, dugtrio, collection = _seed(db)
+    _link_to_tcgplayer(db, set_row, diglett, dugtrio)
+    goal = create_goal(db, "Master", GoalType.MASTER_SET, set_id=set_row.id)
+    detail = get_goal_need_list(db, goal.id, collection.id)
+    assert detail is not None
+    batches = {b.key: b for b in mass_entry_batches(detail)}
+    assert list(batches) == ["standard", "reverse-holofoil"]
+    assert "1 Alolan Diglett [SSP] 122" in batches["standard"].text.splitlines()
+    assert "1 Alolan Diglett [SSP] 122" in batches["reverse-holofoil"].text.splitlines()
+    for batch in batches.values():
+        lines = batch.text.splitlines()
+        assert len(lines) == len(set(lines))
+
+
+def test_mass_entry_falls_back_to_the_ptcgo_code(db):
+    set_row, diglett, dugtrio, collection = _seed(db)
+    _link_to_tcgplayer(db, set_row, diglett, dugtrio)
+    set_row.tcgplayer_set_code, set_row.ptcgo_code = None, "XYZ"
+    db.commit()
+    goal = create_goal(db, "Set", GoalType.SET, set_id=set_row.id)
+    detail = get_goal_need_list(db, goal.id, collection.id)
+    assert detail is not None
+    assert "1 Alolan Diglett [XYZ] 122\n" in mass_entry_batches(detail)[0].text
+
+
+def test_mass_entry_keeps_cards_it_cannot_name_out_of_the_pasteable_lists(db):
+    set_row, diglett, dugtrio, collection = _seed(db)
+    _link_to_tcgplayer(db, set_row, diglett, dugtrio)
+    db.add(
+        CardVariant(
+            card_id=diglett.id, variant="poke_ball_holo", tcgplayer_product_id=900100,
+            tcgplayer_sub_type_name="Holofoil",
+        )
+    )
+    db.commit()
+    goal = create_goal(db, "Master", GoalType.MASTER_SET, set_id=set_row.id)
+    detail = get_goal_need_list(db, goal.id, collection.id)
+    assert detail is not None
+    last = mass_entry_batches(detail)[-1]
+    assert (last.key, last.can_paste, last.n_cards) == ("by_hand", False, 1)
+    assert last.text.startswith("1 Alolan Diglett [SSP] 122 - ")
+
+
+def test_mass_entry_empty_when_nothing_needed(db):
     set_row, diglett, dugtrio, collection = _seed(db)
     goal = create_goal(db, "Surging Sparks set", GoalType.SET, set_id=set_row.id)
     for card in (diglett, dugtrio):
@@ -254,7 +309,7 @@ def test_mass_entry_text_empty_when_nothing_needed(db):
 
     detail = get_goal_need_list(db, goal.id, collection.id)
     assert detail is not None
-    assert mass_entry_text(detail) == ""
+    assert mass_entry_batches(detail) == []
 
 
 # --- custom and filter goals (catalogue fixture: see conftest.seed_catalogue) ----------------
