@@ -1,7 +1,7 @@
 """Typer CLI. Every optimizer/ingest capability must be reachable here without the UI."""
 
 import json
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -18,6 +18,11 @@ from app.db import SessionLocal
 from app.ingest.cards import ingest_sets_and_cards
 from app.ingest.pokemontcg import PokemonTcgCardSource
 from app.ingest.pokemontcg_github import PokemonTcgGithubMirrorSource
+from app.ingest.price_archive import (
+    PriceArchiveClient,
+    backfill_prices,
+    tracked_set_ids,
+)
 from app.ingest.prices import ingest_group_prices, resolve_group_set_pairs, sync_set_codes
 from app.ingest.pullrates import load_pull_rate_profiles, sync_pull_rates_to_db
 from app.ingest.sealed_map import (
@@ -117,6 +122,41 @@ def ingest_cards(
         raise typer.Exit(code=1)
 
 
+def _backfill_prices(set_refs: list[str] | None, start: date, end: date, every: int) -> None:
+    client = PriceArchiveClient()
+    db = SessionLocal()
+    try:
+        if set_refs:
+            found = {
+                s.ptcg_set_id: s.id
+                for s in db.execute(
+                    select(SetModel).where(SetModel.ptcg_set_id.in_(set_refs))
+                ).scalars()
+            }
+            unknown = sorted(set(set_refs) - set(found))
+            if unknown:
+                console.print(f"[red]No set with id {', '.join(unknown)}.[/red]")
+                raise typer.Exit(code=1)
+            set_ids = list(found.values())
+        else:
+            set_ids = tracked_set_ids(db)
+        try:
+            result = backfill_prices(
+                db, client, set_ids, start, end, every,
+                on_day=lambda day, n: console.print(f"{day}: {n} prices"),
+            )
+        except (RuntimeError, httpx.HTTPError) as exc:
+            console.print(f"[red]{exc}[/red]\nDays loaded so far are kept; run it again to resume.")
+            raise typer.Exit(code=1) from exc
+    finally:
+        client.close()
+        db.close()
+    console.print(
+        f"Loaded {len(result.loaded)} days ({result.n_prices} prices), skipped "
+        f"{len(result.already_loaded)} already loaded, {len(result.unavailable)} not archived."
+    )
+
+
 @ingest_app.command("prices")
 def ingest_prices(
     group: list[int] | None = typer.Option(
@@ -138,17 +178,36 @@ def ingest_prices(
             "only exposes current prices, so this changes what's recorded, not what's fetched."
         ),
     ),
-    backfill: bool = typer.Option(False, "--backfill", help="Pull archived historical bundles."),
+    backfill: bool = typer.Option(
+        False,
+        "--backfill",
+        help=(
+            "Load past prices from tcgcsv's daily archives instead of today's, for --set or, "
+            "without it, every set you own a card from or have a goal in."
+        ),
+    ),
+    since: str = typer.Option(
+        "2024-02-08", "--since", help="With --backfill: first day, YYYY-MM-DD."
+    ),
+    until: str | None = typer.Option(
+        None, "--until", help="With --backfill: last day, default yesterday."
+    ),
+    every: int = typer.Option(
+        7, "--every", min=1, help="With --backfill: load one day in this many. 1 is every day."
+    ),
 ) -> None:
     """Pull daily prices from tcgcsv. tcgcsv publishes ~20:00 UTC; run this at 20:30."""
     if backfill:
-        console.print(
-            "[red]--backfill is not implemented: docs/03-data-sources.md mentions archived "
-            "daily bundles exist but doesn't give a URL pattern or schema to fetch them from, "
-            "so this isn't guessed at. Use --date to backfill by hand from a known snapshot "
-            "instead.[/red]"
+        if group or as_of:
+            console.print("[red]--backfill works with --set, not --group or --date.[/red]")
+            raise typer.Exit(code=1)
+        _backfill_prices(
+            set_id,
+            date.fromisoformat(since),
+            date.fromisoformat(until) if until else date.today() - timedelta(days=1),
+            every,
         )
-        raise typer.Exit(code=1)
+        return
 
     observed_on = date.fromisoformat(as_of) if as_of else date.today()
 
@@ -307,7 +366,9 @@ def import_csv(
     of these three tools (see app/services/csv_import.py) -- always check the printed column
     mapping and the dry-run diff before trusting an --apply run.
     """
-    content = Path(path).read_text(encoding="utf-8")
+    # utf-8-sig: Excel starts its CSV files with a byte order mark, which would otherwise become
+    # part of the first column's name.
+    content = Path(path).read_text(encoding="utf-8-sig")
     columns, rows = parse_csv(content)
     console.print(f"Detected columns: {columns}")
     if not rows:
@@ -337,7 +398,8 @@ def export_csv(path: str) -> None:
         content = export_collection_csv(db, collection.id)
     finally:
         db.close()
-    Path(path).write_text(content)
+    # Excel only reads accents correctly with the mark; newline="" keeps the CSV's own endings.
+    Path(path).write_text(content, encoding="utf-8-sig", newline="")
     console.print(f"Wrote {path}")
 
 

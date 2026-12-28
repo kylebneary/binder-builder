@@ -8,7 +8,7 @@ until the general fuzzy set-name matcher (data/set_map.yaml, phase 1.5) exists.
 """
 import logging
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -80,39 +80,45 @@ class GroupIngestResult:
     error: str | None = None
 
 
-def _upsert_price_point(db: Session, dto: PricePointDTO) -> None:
-    row = db.execute(
-        select(PricePoint).where(
-            PricePoint.tcgplayer_product_id == dto.tcgplayer_product_id,
-            PricePoint.sub_type_name == dto.sub_type_name,
-            PricePoint.observed_on == dto.observed_on,
-            PricePoint.source == dto.source,
-        )
-    ).scalar_one_or_none()
-    if row is None:
-        row = PricePoint(
-            tcgplayer_product_id=dto.tcgplayer_product_id,
-            sub_type_name=dto.sub_type_name,
-            observed_on=dto.observed_on,
-            source=dto.source,
-        )
-        db.add(row)
-    row.low = _to_decimal(dto.low)
-    row.mid = _to_decimal(dto.mid)
-    row.high = _to_decimal(dto.high)
-    row.market = _to_decimal(dto.market)
-    row.direct_low = _to_decimal(dto.direct_low)
-    row.currency = dto.currency
+def _by_product(prices: Iterable[PricePointDTO]) -> dict[int, list[PricePointDTO]]:
+    grouped: dict[int, list[PricePointDTO]] = {}
+    for price in prices:
+        grouped.setdefault(price.tcgplayer_product_id, []).append(price)
+    return grouped
 
 
-def _upsert_card_variant(db: Session, card_id: int, variant: str) -> CardVariant:
-    row = db.execute(
-        select(CardVariant).where(CardVariant.card_id == card_id, CardVariant.variant == variant)
-    ).scalar_one_or_none()
-    if row is None:
-        row = CardVariant(card_id=card_id, variant=variant)
-        db.add(row)
-    return row
+def upsert_price_points(db: Session, prices: list[PricePointDTO], as_of: date) -> None:
+    """Write one day's prices from one source, replacing any already recorded for that day."""
+    if not prices:
+        return
+    recorded = {
+        (row.tcgplayer_product_id, row.sub_type_name): row
+        for row in db.execute(
+            select(PricePoint).where(
+                PricePoint.observed_on == as_of,
+                PricePoint.source == prices[0].source,
+                PricePoint.tcgplayer_product_id.in_({p.tcgplayer_product_id for p in prices}),
+            )
+        ).scalars()
+    }
+    for dto in prices:
+        key = (dto.tcgplayer_product_id, dto.sub_type_name)
+        row = recorded.get(key)
+        if row is None:
+            row = PricePoint(
+                tcgplayer_product_id=dto.tcgplayer_product_id,
+                sub_type_name=dto.sub_type_name,
+                observed_on=as_of,
+                source=dto.source,
+            )
+            db.add(row)
+            recorded[key] = row
+        row.low = _to_decimal(dto.low)
+        row.mid = _to_decimal(dto.mid)
+        row.high = _to_decimal(dto.high)
+        row.market = _to_decimal(dto.market)
+        row.direct_low = _to_decimal(dto.direct_low)
+        row.currency = dto.currency
 
 
 @dataclass(slots=True)
@@ -239,6 +245,12 @@ def _derive_variants(
             ", ".join(f"{t!r} x{n}" for t, n in unknown.most_common(10)) or "none",
         )
 
+    existing: dict[int, dict[str, CardVariant]] = {card.id: {} for card in cards}
+    for row in db.execute(
+        select(CardVariant).join(Card).where(Card.set_id == set_row.id)
+    ).scalars():
+        existing[row.card_id][str(row.variant)] = row
+
     n_touched = 0
     priced_card_ids: list[int] = []
     for ptcg_card_id in base.keys() | tagged.keys():
@@ -251,15 +263,16 @@ def _derive_variants(
         canonical = _choose_canonical(printings)
         # An edition group defers to the primary group's canonical printing -- unless the
         # primary group never matched this card, which would leave it with none at all.
-        decides_canonical = edition_group is None or not db.scalar(
-            select(CardVariant.id).where(
-                CardVariant.card_id == card.id,
-                CardVariant.is_canonical.is_(True),
-                CardVariant.variant != Variant.UNPRICED,
-            )
+        variants = existing[card.id]
+        decides_canonical = edition_group is None or not any(
+            v.is_canonical and v.variant != Variant.UNPRICED for v in variants.values()
         )
         for p in printings:
-            row = _upsert_card_variant(db, card.id, p.variant)
+            row = variants.get(p.variant)
+            if row is None:
+                row = CardVariant(card_id=card.id, variant=p.variant)
+                db.add(row)
+                variants[p.variant] = row
             row.tcgplayer_product_id = p.product_id
             row.tcgplayer_sub_type_name = p.sub_type_name
             row.is_special = p.is_special
@@ -424,8 +437,7 @@ def ingest_group_prices(
                 ).scalar_one_or_none()
 
             prices = list(source.client.fetch_group_prices(group_id, as_of))
-            for price in prices:
-                _upsert_price_point(db, price)
+            upsert_price_points(db, prices, as_of)
 
             # Fetched unconditionally: sealed products (set_id nullable, per docs/02-data-model.md)
             # are captured even for a group with no linked Set yet, not just card variants.
@@ -434,11 +446,8 @@ def ingest_group_prices(
 
             n_variants = 0
             if set_row is not None:
-                prices_by_product: dict[int, list[PricePointDTO]] = {}
-                for price in prices:
-                    prices_by_product.setdefault(price.tcgplayer_product_id, []).append(price)
                 n_variants = _derive_variants(
-                    db, set_row, products, prices_by_product, edition_group
+                    db, set_row, products, _by_product(prices), edition_group
                 )
             else:
                 log.warning(

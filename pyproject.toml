@@ -24,7 +24,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.3", "pytest-cov>=6.0", "ruff>=0.8", "mypy>=1.13", "respx>=0.22"]
+# `bb ingest prices --backfill` reads tcgcsv's daily archives, which are 7-Zip files.
+backfill = ["py7zr>=0.22"]
+dev = ["py7zr>=0.22", "pytest>=8.3", "pytest-cov>=6.0", "ruff>=0.8", "mypy>=1.13", "respx>=0.22"]
 
 [project.scripts]
 bb = "app.cli:app"

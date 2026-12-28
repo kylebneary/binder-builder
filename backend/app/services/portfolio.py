@@ -124,24 +124,29 @@ def get_portfolio_value_history(db: Session, collection_id: int) -> list[Portfol
     # order, same as current_price would.
     stmt = text(
         "SELECT tcgplayer_product_id, sub_type_name, observed_on, market FROM price_point "
-        "WHERE tcgplayer_product_id IN :product_ids AND market IS NOT NULL"
+        "WHERE tcgplayer_product_id IN :product_ids AND market IS NOT NULL "
+        "ORDER BY observed_on"
     ).bindparams(bindparam("product_ids", expanding=True))
     rows = db.execute(stmt, {"product_ids": product_ids}).mappings().all()
 
-    value_by_date: dict[str, Decimal] = {}
+    # Each printing keeps its last known price until a newer one arrives. Not every set is
+    # ingested every day, and a day without a set's prices is not a day it was worth nothing.
+    current: dict[tuple[int, str], Decimal] = {}
+    total = Decimal("0")
+    history: list[PortfolioValuePoint] = []
     for row in rows:
         key = (row["tcgplayer_product_id"], row["sub_type_name"])
-        qty = qty_by_key.get(key)
-        if qty is None:
+        if key not in qty_by_key:
             continue
+        value = Decimal(str(row["market"])) * qty_by_key[key]
+        total += value - current.get(key, Decimal("0"))
+        current[key] = value
         observed_on = str(row["observed_on"])
-        market = Decimal(str(row["market"]))
-        value_by_date[observed_on] = value_by_date.get(observed_on, Decimal("0")) + market * qty
-
-    return [
-        PortfolioValuePoint(observed_on=d, total_market_value=value_by_date[d])
-        for d in sorted(value_by_date)
-    ]
+        if history and history[-1].observed_on == observed_on:
+            history[-1].total_market_value = total
+        else:
+            history.append(PortfolioValuePoint(observed_on, total))
+    return history
 
 
 class HoldingGroupKey(StrEnum):
@@ -189,6 +194,7 @@ class HoldingRow:
     Everything the table can sort, filter or search on is resolved here rather than in the UI, so
     the CLI and the browser rank the same collection the same way. `market_price` is the unit
     price; `market_value` is that times quantity, which is what the totals are built from.
+    `acquired_price` is likewise the total paid for the group, not the price of one copy.
 
     `item_id` is the first underlying `collection_item` row, which is what a single-row edit or
     delete acts on; `item_ids` is all of them, so a caller that means "delete all fifteen" can.
@@ -268,6 +274,7 @@ def list_holdings(
 
         group = _group_key(item, variant, keys)
         existing = holdings.get(group)
+        paid = item.acquired_price * item.quantity if item.acquired_price is not None else None
         if existing is None:
             holdings[group] = HoldingRow(
                 item_id=item.id,
@@ -291,7 +298,7 @@ def list_holdings(
                 is_graded=item.is_graded,
                 grade=item.grade,
                 storage_location=item.storage_location,
-                acquired_price=item.acquired_price,
+                acquired_price=paid,
                 market_price=market,
                 market_value=(market * item.quantity) if market is not None else None,
                 image_small=card.image_small,
@@ -307,10 +314,8 @@ def list_holdings(
         if existing.storage_location != item.storage_location:
             existing.storage_location = None
         # Cost basis is a total across the group, so a partly-known basis is still worth showing.
-        if item.acquired_price is not None:
-            existing.acquired_price = (existing.acquired_price or Decimal("0")) + (
-                item.acquired_price * item.quantity
-            )
+        if paid is not None:
+            existing.acquired_price = (existing.acquired_price or Decimal("0")) + paid
         if market is not None:
             existing.market_value = (existing.market_value or Decimal("0")) + market * item.quantity
 

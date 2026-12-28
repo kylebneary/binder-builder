@@ -39,7 +39,13 @@ https://tcgcsv.com/tcgplayer/3/groups
 https://tcgcsv.com/tcgplayer/3/{groupId}/products
 https://tcgcsv.com/tcgplayer/3/{groupId}/prices
 ```
-Each also exists as `.csv`. Archived daily bundles are available for backfilling history.
+Each also exists as `.csv`. Past days are archived, one 7-Zip file per day since 2024-02-08, at
+`https://tcgcsv.com/archive/tcgplayer/prices-YYYY-MM-DD.ppmd.7z`. Inside,
+`YYYY-MM-DD/<categoryId>/<groupId>/prices` holds what the live prices URL returned that day.
+`bb ingest prices --backfill` loads one day a week by default (`--every 1` for all of them), only
+for sets that are owned or in a goal, and skips days it already has. It needs the `backfill` extra
+(`pip install -e ".[backfill]"`). Written from tcgcsv's description of the archive and tested
+against a synthetic one; check the first run's output.
 
 ### Verified schemas
 

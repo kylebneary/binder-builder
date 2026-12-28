@@ -201,3 +201,49 @@ def test_a_printing_column_wins_over_rarity_codes(db):
         "Surging Sparks,122,R,Normal\n"
     )
     assert _imported_variants(db, content) == ["reverse_holofoil", "normal"]
+
+
+def _items(db) -> list[CollectionItem]:
+    return list(db.execute(select(CollectionItem).order_by(CollectionItem.id)).scalars())
+
+
+def test_repeated_lines_without_a_location_add_up(db):
+    """Two purchases of one card are two lines of a Collectr file, and three copies owned."""
+    _seed_sv8(db)
+    _, rows = parse_csv(
+        "Set,Number,Condition,Quantity,Price\n"
+        "Surging Sparks,122,Near Mint,1,1.00\n"
+        "Surging Sparks,122,NM,2,4.00\n"
+        "Surging Sparks,122,LP,5,\n"
+    )
+    for _ in range(2):  # and importing the file again must not double them
+        apply_import(db, rows)
+        assert [(i.condition, i.quantity, i.acquired_price) for i in _items(db)] == [
+            ("NM", 3, Decimal("3.00")),
+            ("LP", 5, None),
+        ]
+
+
+def test_two_cards_in_one_slot_are_reported(db):
+    _seed_sv8(db)
+    _, rows = parse_csv(
+        "Set,Number,Printing,Box,Row,Position\n"
+        "Surging Sparks,122,Normal,1,A,3\n"
+        "Surging Sparks,122,Reverse Holo,1,A,3\n"
+    )
+    results = apply_import(db, rows)
+    assert [r.status for r in results] == ["matched", "duplicate_slot"]
+    assert "line 2" in results[1].detail
+    assert len(_items(db)) == 1
+
+
+def test_grade_makes_a_card_graded(db):
+    _seed_sv8(db)
+    _, rows = parse_csv(
+        "Set,Number,Grade,Grader,Notes\nSurging Sparks,122,10,PSA,gift\nSurging Sparks,122, ,,\n"
+    )
+    apply_import(db, rows)
+    assert [(i.is_graded, i.grade, i.grader, i.notes) for i in _items(db)] == [
+        (True, "10", "PSA", "gift"),
+        (False, None, None, None),
+    ]

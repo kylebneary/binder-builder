@@ -6,6 +6,7 @@ import io
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.ingest.printing_tags import printing_name
 from app.models import Card, CardVariant, CollectionItem, Set
 from app.services.prices import get_current_prices
 
@@ -71,7 +72,7 @@ def export_collection_csv(db: Session, collection_id: int) -> str:
                 set_row.ptcgo_code if set_row else "",
                 card.number if card else "",
                 card.name if card else "",
-                variant.tcgplayer_sub_type_name if variant else "",
+                printing_name(str(variant.variant)) if variant else "",
                 item.condition,
                 item.language,
                 item.quantity,

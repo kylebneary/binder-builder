@@ -67,10 +67,11 @@ def sync_sealed_map_to_db(
     db: Session, mapping: dict[int, SealedMapEntry]
 ) -> list[SealedMapSyncResult]:
     results: list[SealedMapSyncResult] = []
+    rows = {
+        row.tcgplayer_product_id: row for row in db.execute(select(SealedProduct)).scalars()
+    }
     for product_id, entry in mapping.items():
-        row = db.execute(
-            select(SealedProduct).where(SealedProduct.tcgplayer_product_id == product_id)
-        ).scalar_one_or_none()
+        row = rows.get(product_id)
         if row is None:
             results.append(SealedMapSyncResult(product_id, "no_product_row"))
             continue

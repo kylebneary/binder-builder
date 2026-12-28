@@ -190,3 +190,11 @@ def printing_label(variant: str) -> str | None:
         return default_registry().label_for(variant)
     except FileNotFoundError:
         return None
+
+
+def printing_name(variant: str) -> str:
+    """A printing in words, for export files: "Reverse Holofoil", "1st Edition Normal", or a
+    tagged printing's label. Unlike the price feed's sub type it tells every printing apart: a
+    shadowless holo and an unlimited holo are both "Unlimited Holofoil" there."""
+    label = printing_label(variant)
+    return label or variant.replace("first_", "1st_").replace("_", " ").title()
