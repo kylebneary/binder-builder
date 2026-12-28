@@ -49,9 +49,13 @@ from app.services.csv_import import apply_import, dry_run_import, parse_csv
 from app.services.goals import GoalEditError
 from app.services.inserts import InsertError, list_inserts, save_insert
 from app.services.michi import apply_michi_layout, extract_colors
-from app.services.simulation_runs import run_search_and_cache, sim_result_from_dict
+from app.services.simulation_runs import (
+    run_search_and_cache,
+    run_sensitivity,
+    sim_result_from_dict,
+)
 from app.sim.optimizer import Objective, Target, p_cost_within
-from app.sim.types import CostParams
+from app.sim.types import CostParams, Strategy
 
 app = typer.Typer(help="binder-builder")
 ingest_app = typer.Typer(help="Data ingestion")
@@ -750,6 +754,11 @@ def sim_run(
         None, "--bulk-lot", help="Price of a lot holding all the cheap cards you still need."
     ),
     show: int = typer.Option(10, "--show", help="How many strategies to list."),
+    check: bool = typer.Option(
+        False,
+        "--sensitivity",
+        help="Also test whether the best sealed strategy holds up if the estimates are off.",
+    ),
 ) -> None:
     """Optimize a completion goal and print the ranked strategies."""
     try:
@@ -781,6 +790,18 @@ def sim_run(
             for p in db.execute(select(SealedProduct)).scalars().all()
         }
         rows = [(run.strategy_json, run.results_json) for run in result.runs]
+        best_sealed = next((units for units, _ in rows if units), None)
+        tornado = None
+        if check and best_sealed:
+            strategy = Strategy(units={int(pid): qty for pid, qty in best_sealed.items()})
+            tornado = run_sensitivity(
+                db,
+                goal_id,
+                strategy,
+                CostParams(bulk_lot_price=bulk_lot_price),
+                n_trials=trials,
+                seed=seed,
+            )
     finally:
         db.close()
 
@@ -818,6 +839,25 @@ def sim_run(
         console.print(
             f"[yellow]{result.unpriced_needed_count} needed cards have no price and are not in "
             "any total.[/yellow]"
+        )
+    if check and tornado is None:
+        console.print("No sealed strategy to test: nothing here beats or rivals singles.")
+    if tornado:
+        assert best_sealed is not None
+        label = ", ".join(
+            f"{qty}x {product_names.get(int(pid), pid)}" for pid, qty in best_sealed.items()
+        )
+        console.print(f"What {label} would cost if an estimate is off:")
+        for factor in tornado["factors"]:
+            console.print(
+                f"  {factor['name']}: ${factor['low_cost']:.2f} to ${factor['high_cost']:.2f}",
+                highlight=False,
+            )
+        console.print(
+            "Whether it beats singles does not change under any of these."
+            if tornado["robust"]
+            else "[yellow]Not robust: at least one of these changes whether it beats "
+            "singles.[/yellow]"
         )
 
 

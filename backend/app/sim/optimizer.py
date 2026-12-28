@@ -288,11 +288,13 @@ def sensitivity(
     """Tornado analysis. Ship this -- it is not optional.
 
     Perturbs: top-3 needed chase rarities' pull rates (+/-50%), `liquidation_rate` (0.5-0.85),
-    sealed unit price (+/-20%), and -- if `price_basis_pools` is given -- the low/high price
-    basis. Building the low/high `CardPool`s needs `get_current_prices`, which requires DB
-    access this DB-oblivious module can't do itself; the caller (service layer) builds them via
-    `services/simulate.build_card_pool`'s `price_field` parameter and passes them in as
-    `{"low": ..., "high": ...}`. Omitted (the default) if the caller doesn't have them yet.
+    sealed unit price (+/-20%), and -- if `price_basis_pools` is given -- the price
+    basis: the cheapest listing against the middle one. The highest listing is not used, because
+    one unsold copy at $9,999 would decide the answer. Building those `CardPool`s needs
+    `get_current_prices`, which requires DB access this DB-oblivious module can't do itself; the
+    caller (service layer) builds them via `services/simulate.build_card_pool`'s `price_field`
+    parameter and passes them in as
+    `{"low": ..., "mid": ...}`. Omitted (the default) if the caller doesn't have them yet.
 
     Returns `{robust, baseline_mean, strategy_mean, factors: [{name, baseline_cost, low_cost,
     high_cost}]}`. `robust=False` if any perturbation flips which of (strategy, baseline) is
@@ -362,15 +364,15 @@ def sensitivity(
         base_baseline_mean,
     )
 
-    if price_basis_pools and "low" in price_basis_pools and "high" in price_basis_pools:
+    if price_basis_pools and {"low", "mid"} <= price_basis_pools.keys():
         low_pool = price_basis_pools["low"]
-        high_pool = price_basis_pools["high"]
+        mid_pool = price_basis_pools["mid"]
         _record(
-            "price basis (low vs. high)",
+            "price basis (low vs. mid)",
             _mean(strategy, boxes, params, low_pool),
-            _mean(strategy, boxes, params, high_pool),
+            _mean(strategy, boxes, params, mid_pool),
             _mean(baseline_strategy, boxes, params, low_pool),
-            _mean(baseline_strategy, boxes, params, high_pool),
+            _mean(baseline_strategy, boxes, params, mid_pool),
         )
 
     return {

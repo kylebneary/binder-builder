@@ -153,7 +153,7 @@ def test_run_sensitivity_includes_price_basis_factor(db):
         n_trials=1000, seed=0,
     )
     names = [f["name"] for f in result["factors"]]
-    assert "price basis (low vs. high)" in names
+    assert "price basis (low vs. mid)" in names
     assert isinstance(result["robust"], bool)
 
 

@@ -212,7 +212,7 @@ Every result must come with a tornado chart over:
 - pull rates for the top-3 cost-driving rarities (±50%)
 - `liquidation_rate` (0.5 → 0.85)
 - pack/box price (±20%)
-- `p_single` basis (`low` vs `market` vs `high`)
+- `p_single` basis (`low` vs `mid`; not `high`, where one unsold listing at a joke price decides it)
 
 If the recommendation flips under a plausible pull-rate perturbation, the UI must say the
 recommendation is not robust. Given that pull rates are community estimates with unknown sample

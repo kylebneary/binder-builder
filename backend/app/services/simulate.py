@@ -26,7 +26,7 @@ from app.services.ownership import owned_quantities
 from app.services.prices import get_current_prices
 from app.sim.types import BoxSpec, CardPool, PackSpec, SlotSpec
 
-PriceField = Literal["low", "market", "high"]
+PriceField = Literal["low", "mid", "market"]
 
 
 def _profile_rarities(profile: PullRateProfile) -> set[str]:
@@ -62,9 +62,9 @@ def build_card_pool(
     card is excluded from `needed` and counted in `unpriced_needed_count`, never silently priced
     at 0.
 
-    `price_field` selects which price to use -- "low"/"high" build the alternate pools
+    `price_field` selects which price to use -- "low"/"mid" build the alternate pools
     sensitivity analysis's price-basis perturbation needs (docs/04-optimizer-spec.md). A card
-    with no low or high price keeps its market price, so all three pools need the same cards.
+    with no low or mid price keeps its market price, so all three pools need the same cards.
     """
     outcome_pairs = {(o.rarity, o.variant) for slot in profile.slots for o in slot.outcomes}
     box_rarities = {bc.rarity for bc in profile.box_constraints}

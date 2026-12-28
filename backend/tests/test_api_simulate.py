@@ -186,7 +186,7 @@ def test_sensitivity_goal_returns_factors_and_robust_flag(client):
     body = r.json()
     assert isinstance(body["robust"], bool)
     names = [f["name"] for f in body["factors"]]
-    assert "price basis (low vs. high)" in names
+    assert "price basis (low vs. mid)" in names
 
 
 def test_simulate_goal_invalid_objective_422(client):

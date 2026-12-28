@@ -15,8 +15,18 @@ Three pillars:
 
 ## Status
 
-Phase 0 scaffold. Nothing is implemented yet — the specs are written and the skeleton compiles.
-Start at `docs/06-roadmap.md`.
+All three pillars work, from the browser and from the `bb` command line:
+
+- **Tracker** — every English set, daily prices, keyboard entry, CSV import and export, holdings
+  by storage slot, portfolio value over time.
+- **Optimizer** — set, master set, grand master set, saved searches and hand-picked goals; ranked
+  buying strategies with a cost range, a budget and a completion target; a check of how far the
+  answer depends on the pull-rate estimates; a TCGplayer Mass Entry shopping list.
+- **Binder designer** — drag and drop, automatic layouts (set order, rarity, Michi), art inserts
+  over several pockets, print-ready insert PDFs.
+
+What is left, and what is known to be missing, is in `docs/06-roadmap.md` and
+`docs/07-data-backlog.md`.
 
 ## Documentation
 
@@ -40,19 +50,41 @@ React 18 · TypeScript · Vite · TanStack Query · Tailwind
 
 ```bash
 cp .env.example .env
-make install
+make install        # then activate .venv, so that `bb` and `alembic` are found
 make migrate
 make api            # http://localhost:8000/health
-make web            # http://localhost:5173
+make web            # http://localhost:5173, in a second terminal
 ```
 
-Then, in order:
+Without `make` (it does not come with Windows), run the commands it lists in `Makefile` yourself.
+
+Then load the data, in this order:
 
 ```bash
-bb ingest cards --set sv8       # card metadata from pokemontcg.io
-bb ingest prices                # daily prices from tcgcsv.com
+bb ingest cards --set sv8       # card metadata from pokemontcg.io, or --all
+bb sync setmap                  # which TCGplayer group each set is
+bb ingest prices                # today's prices from tcgcsv.com
+bb sync sealedmap               # how many packs each sealed product holds
 bb sync pullrates               # load data/pull_rates/*.yaml
 ```
+
+Prices are published once a day, so run `bb ingest prices` daily to build up history. To fill in
+past prices from tcgcsv's archive:
+
+```bash
+pip install -e ".[backfill]"
+bb ingest prices --backfill --since 2026-01-01 --every 7
+```
+
+## After pulling a new version
+
+```bash
+make migrate
+bb sync sealedmap && bb sync pullrates
+```
+
+Copy the database file first; it holds your collection. Evolution lines in Michi layouts need the
+card data loaded once more with `bb ingest cards --all`.
 
 ## Data sources
 

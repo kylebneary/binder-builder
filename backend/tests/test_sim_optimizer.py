@@ -1,6 +1,5 @@
 import numpy as np
 import pytest
-
 from app.sim.optimizer import Objective, Target, p_cost_within, search, sensitivity
 from app.sim.types import BoxSpec, CardPool, CostParams, PackSpec, SlotSpec, Strategy
 
@@ -38,7 +37,9 @@ def make_box(slots: list[SlotSpec], packs_per_box: int, unit_price: float) -> Bo
 def test_search_includes_singles_only_baseline():
     pool = make_pool([(10.0, "Rare", True)] * 3)
     box = make_box([make_slot(1, "Rare")], packs_per_box=1, unit_price=100.0)
-    results = search(Objective.MIN_EXPECTED_COST, pool, {1: box}, CostParams(), n_trials=2000, seed=0)
+    results = search(
+        Objective.MIN_EXPECTED_COST, pool, {1: box}, CostParams(), n_trials=2000, seed=0
+    )
     strategies = [s for s, _ in results]
     assert Strategy() in strategies
 
@@ -71,7 +72,9 @@ def test_greedy_activates_at_three_or_more_products():
 def test_search_results_sorted_by_objective():
     pool = make_pool([(10.0, "Rare", True)] * 5)
     box = make_box([make_slot(1, "Rare")], packs_per_box=1, unit_price=5.0)
-    results = search(Objective.MIN_EXPECTED_COST, pool, {1: box}, CostParams(), n_trials=3000, seed=0)
+    results = search(
+        Objective.MIN_EXPECTED_COST, pool, {1: box}, CostParams(), n_trials=3000, seed=0
+    )
     means = [r.mean for _, r in results]
     assert means == sorted(means)
 
@@ -81,7 +84,9 @@ def test_sensitivity_flags_not_robust_when_ranking_flips():
     # make singles look better than the box, flipping which option is cheaper.
     pool = make_pool([(20.0, "Rare", True)] * 4)
     box = make_box([make_slot(1, "Rare")], packs_per_box=4, unit_price=1.0)
-    result = sensitivity(Strategy(units={1: 1}), pool, {1: box}, CostParams(), n_trials=4000, seed=0)
+    result = sensitivity(
+        Strategy(units={1: 1}), pool, {1: box}, CostParams(), n_trials=4000, seed=0
+    )
     assert "factors" in result
     assert isinstance(result["robust"], bool)
 
@@ -89,7 +94,9 @@ def test_sensitivity_flags_not_robust_when_ranking_flips():
 def test_sensitivity_reports_baseline_and_strategy_means():
     pool = make_pool([(10.0, "Rare", True)] * 3)
     box = make_box([make_slot(1, "Rare")], packs_per_box=3, unit_price=5.0)
-    result = sensitivity(Strategy(units={1: 1}), pool, {1: box}, CostParams(), n_trials=2000, seed=0)
+    result = sensitivity(
+        Strategy(units={1: 1}), pool, {1: box}, CostParams(), n_trials=2000, seed=0
+    )
     assert result["baseline_mean"] >= 0
     assert result["strategy_mean"] >= 0
 
@@ -106,18 +113,20 @@ def test_sensitivity_includes_price_basis_factor_when_pools_given():
         CostParams(),
         n_trials=2000,
         seed=0,
-        price_basis_pools={"low": low_pool, "high": high_pool},
+        price_basis_pools={"low": low_pool, "mid": high_pool},
     )
     names = [f["name"] for f in result["factors"]]
-    assert "price basis (low vs. high)" in names
+    assert "price basis (low vs. mid)" in names
 
 
 def test_sensitivity_omits_price_basis_factor_by_default():
     pool = make_pool([(10.0, "Rare", True)] * 3)
     box = make_box([make_slot(1, "Rare")], packs_per_box=3, unit_price=5.0)
-    result = sensitivity(Strategy(units={1: 1}), pool, {1: box}, CostParams(), n_trials=2000, seed=0)
+    result = sensitivity(
+        Strategy(units={1: 1}), pool, {1: box}, CostParams(), n_trials=2000, seed=0
+    )
     names = [f["name"] for f in result["factors"]]
-    assert "price basis (low vs. high)" not in names
+    assert "price basis (low vs. mid)" not in names
     assert len(result["factors"]) >= 1  # at least liquidation_rate + sealed unit price
 
 

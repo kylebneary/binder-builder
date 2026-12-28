@@ -393,7 +393,7 @@ def run_sensitivity(
     rather than a single reproducible run, and would need its own cache-key shape to be worth
     caching.
 
-    Builds the low/high price-basis pools `sim/optimizer.sensitivity()` needs, which that module
+    Builds the low/mid price-basis pools `sim/optimizer.sensitivity()` needs, which that module
     cannot do itself without DB access.
     """
     inputs = _load_inputs(db, goal_id, set(strategy.units))
@@ -412,5 +412,5 @@ def run_sensitivity(
         params,
         n_trials=n_trials,
         seed=seed,
-        price_basis_pools={"low": _pool_at("low"), "high": _pool_at("high")},
+        price_basis_pools={"low": _pool_at("low"), "mid": _pool_at("mid")},
     )

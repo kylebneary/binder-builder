@@ -24,6 +24,7 @@ Never commit to `main`. One branch per slice, merged when its exit criteria are 
 | `feat/phase-3-binder-export` | Tasks 3.4, 3.9, 3.10 |
 | `feat/phase-3-binder-michi` | Tasks 3.6–3.8 |
 | `feat/phase-4-custom-goals` | Task 4.6 |
+| `feat/phase-4-improvements` | Repository-wide improvement pass |
 
 Phase 1 is three branches rather than one on purpose. Set mapping (1.5–1.6) is research-shaped
 and will churn through many revisions; keeping it separate lets the schema and ingest work in
@@ -614,47 +615,29 @@ auto-layout and Michi from a goal. No console errors except a card image pokemon
 
 ---
 
-## Suggested next session for Claude Code
+**Repository-wide improvement pass (2026-12-28), branch `feat/phase-4-improvements`.** Owner
+request: review everything, keep every feature, improve what can be improved.
+- *Optimizer:* every strategy is now compared on the same simulated packs, so small differences
+  between them are real rather than luck. Boxes, bundles and Elite Trainer Boxes of the profiled
+  sets have pack counts, so they are considered. Budget and completion-target objectives work, and
+  a goal can say how played a copy may be. `bb sim run --sensitivity` runs the tornado check.
+- *Data:* import and ingest write in bulk; a CSV survives export and re-import unchanged; past
+  prices load from tcgcsv's archive (`bb ingest prices --backfill`).
+- *Tracker:* fast entry sets a total rather than adding a second record beside cards in slots, and
+  keeps price paid and notes. Copies can be changed on the set page, holdings deleted.
+- *Binder:* art inserts in the designer, a cut-per-pocket print mode, real evolution lines.
+- *Checks:* CI runs lint, types, tests, migrations and the frontend build on every pull request.
 
-Phases 0 and 1 are done (see the outstanding real-data step noted under Phase 1, above -- do that
-by hand or in the next session before trusting the numbers). Phase 2 (2.1-2.15) is entirely done,
-backend and frontend (see the notes under Phase 2 above): goal creation and cost model, real
-pull-rate profiles, the closed-form and vectorised simulation engines, strategy search/objectives/
-persistence, sensitivity analysis with price-basis perturbation and the tornado-chart UI, and
-shopping-list export with its "Export shopping list" button -- all verified against the real DB
-via the CLI, API, and a real browser.
+---
 
-**Phase 3 (binder designer) is in progress.** Read `docs/08-phase-3-plan.md` first - it carries
-the branch split, the per-branch task breakdown, and the verification steps. Branch 1,
-`feat/phase-3-binder-core`, is landed: the layout-service invariants (3.2), `services/binder.py`,
-the binder API router, the `bb binder` CLI sub-app, the set-order/rarity-tiered auto-layout (3.5),
-and the drag-and-drop editor with not-owned badges and undo/redo (3.3, 3.11, 3.12). Full suite is
-237 passing (1 slow deselected), up from 157. Verified against the real 20,479-card database, which
-exposed two backend defects the synthetic fixtures could not (an incomplete `RARITY_ORDER` and
-auto-layout silently dropping unpriced cards). A real headless-Chrome pass over the designer then
-exposed two more in the frontend: dnd-kit's default `rectIntersection` dropped cards into the wrong
-pocket, and every empty pocket shared one draggable id. All four are fixed; the backend two are
-pinned by tests, and the frontend two need the E2E lane to stay pinned (see
-`docs/08-phase-3-plan.md`).
+## What to pick up next
 
-**Next is `feat/phase-3-binder-export` (3.4, 3.9, 3.10)** - the branch that actually satisfies the
-phase exit criterion, since the exit is a printed sheet that fits a real pocket. Note that the
-insert-upload endpoint (3.4) is the first thing in the project to accept a file upload, and that
-`export_inserts_pdf` / `export_spread_png` in `backend/app/binder/export.py` are still stubs.
-Then `feat/phase-3-binder-michi` (3.6-3.8).
-
-No real `box_constraint` data exists yet for exercising `sim/montecarlo.py`'s guarantee code path
-against anything but a synthetic fixture -- worth researching one set for this, or accepting
-synthetic-only coverage until a source turns up. This doesn't block anything above. Separately,
-`data/sealed_map.yaml` still has zero curated `booster_box` entries (only single-pack products
-are classified) -- worth curating at least one real booster box for a profiled set so `bb sim
-run`'s output includes the product collectors actually ask about.
-
-Separately, if picking up pull-rate authoring again: the Trainer-Gallery/Galarian-Gallery schema
-gap (see the Phase 2 note above and `docs/02-data-model.md`'s Pull-rate model section) blocks
-Crown Zenith, Brilliant Stars, Astral Radiance, Lost Origin, Silver Tempest, and Shining Fates --
-real source data exists for several of these, the schema is what's missing. Pokémon GO and Vivid
-Voltage are blocked on not having found adequate source data, not on schema.
+- Phase 3's exit criterion: print a sheet and check that it fits a real pocket.
+- Pull-rate profiles for newer sets, and the Trainer Gallery schema gap that blocks six
+  Sword & Shield sets (`docs/07-data-backlog.md` §2).
+- 4.7, once its open questions are settled.
+- No real `box_constraint` data exists yet, so guaranteed-hit boxes are only tested on synthetic
+  data.
 
 ## Where the hard parts are
 
