@@ -15,7 +15,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from app.ingest.base import CardDTO, SetDTO
-from app.ingest.pokemontcg import _parse_release_date
+from app.ingest.pokemontcg import card_dto, set_dto
 
 
 def _load_pages(directory: Path, prefix: str) -> list[dict]:
@@ -46,35 +46,7 @@ class OfflineCardSource:
         self.directory = directory
 
     def fetch_sets(self) -> Iterable[SetDTO]:
-        for raw in _load_pages(self.directory, "sets"):
-            images = raw.get("images") or {}
-            yield SetDTO(
-                ptcg_set_id=raw["id"],
-                name=raw["name"],
-                series=raw.get("series"),
-                printed_total=raw.get("printedTotal"),
-                total=raw.get("total"),
-                release_date=_parse_release_date(raw.get("releaseDate")),
-                ptcgo_code=raw.get("ptcgoCode"),
-                symbol_url=images.get("symbol"),
-                logo_url=images.get("logo"),
-            )
+        return map(set_dto, _load_pages(self.directory, "sets"))
 
     def fetch_cards(self, set_ref: str) -> Iterable[CardDTO]:
-        for raw in _load_pages(self.directory, set_ref):
-            images = raw.get("images") or {}
-            set_info = raw.get("set") or {}
-            yield CardDTO(
-                ptcg_card_id=raw["id"],
-                ptcg_set_id=set_info.get("id", set_ref),
-                number=raw["number"],
-                name=raw["name"],
-                supertype=raw.get("supertype"),
-                rarity=raw.get("rarity"),
-                artist=raw.get("artist"),
-                subtypes=raw.get("subtypes") or [],
-                types=raw.get("types") or [],
-                national_pokedex_numbers=raw.get("nationalPokedexNumbers") or [],
-                image_small=images.get("small"),
-                image_large=images.get("large"),
-            )
+        return (card_dto(raw, set_ref) for raw in _load_pages(self.directory, set_ref))

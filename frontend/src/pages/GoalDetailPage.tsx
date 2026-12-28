@@ -15,6 +15,7 @@ import { variantLabel } from "../lib/variants";
 import ShoppingListPanel from "../components/ShoppingListPanel";
 import {
   Button,
+  ConfirmButton,
   ButtonLink,
   Callout,
   ErrorState,
@@ -130,13 +131,13 @@ export default function GoalDetailPage() {
         >
           {showList ? "Hide shopping list" : "Export shopping list"}
         </Button>
-        <Button
-          variant="danger"
-          onClick={() => deleteGoal.mutate(goal.id, { onSuccess: () => navigate("/goals") })}
+        <ConfirmButton
+          confirmLabel="Delete for good?"
+          onConfirm={() => deleteGoal.mutate(goal.id, { onSuccess: () => navigate("/goals") })}
           disabled={deleteGoal.isPending}
         >
           Delete
-        </Button>
+        </ConfirmButton>
       </PageHeader>
 
       {showList && <ShoppingListPanel goalId={goal.id} name={goal.name} />}

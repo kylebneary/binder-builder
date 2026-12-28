@@ -58,6 +58,9 @@ class Card(Base, TimestampMixin):
     subtypes: Mapped[list | None] = mapped_column(JSON)
     types: Mapped[list | None] = mapped_column(JSON)
     national_pokedex_numbers: Mapped[list | None] = mapped_column(JSON)
+    # The card's own "Evolves from ..." line, by name. Null for basics, and for every card until
+    # `bb ingest cards` has been run again after this column was added.
+    evolves_from: Mapped[str | None] = mapped_column(String(128))
     image_small: Mapped[str | None] = mapped_column(String(512))
     image_large: Mapped[str | None] = mapped_column(String(512))
     # Cached dominant colour in CIELAB, used by the Michi auto-layout scorer.

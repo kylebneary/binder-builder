@@ -17,6 +17,7 @@ from app.binder.michi import (
     MichiResult,
     ScoreWeights,
     auto_layout_michi,
+    evolution_lines,
     plans_to_placements,
 )
 from app.binder.templates import default_templates
@@ -88,6 +89,18 @@ def extract_colors(
     )
 
 
+def _evolution_lines(db: Session) -> dict[int, int]:
+    rows = db.execute(
+        select(Card.name, Card.national_pokedex_numbers, Card.evolves_from).distinct()
+    )
+    # A card of several Pokemon (a TAG TEAM) is not a stage of any one of their lines.
+    return evolution_lines(
+        (name, numbers[0], evolves_from)
+        for name, numbers, evolves_from in rows
+        if numbers and len(numbers) == 1
+    )
+
+
 def load_michi_cards(
     db: Session,
     set_id: int | None = None,
@@ -102,6 +115,8 @@ def load_michi_cards(
 
     product_ids = sorted({v.tcgplayer_product_id for v, _, _ in rows if v.tcgplayer_product_id})
     prices = get_current_prices(db, product_ids)
+
+    lines = _evolution_lines(db)
 
     # number_sort only orders cards within a set; a multi-set goal needs the set first, or every
     # set's #001 sorts together. Scaled well past any real card number.
@@ -127,6 +142,7 @@ def load_michi_cards(
                 rarity=card.rarity,
                 artist=card.artist,
                 pokedex_number=dex,
+                evolution_line=lines.get(dex) if dex is not None else None,
                 lab=tuple(lab) if lab else None,
                 market_value=market,
             )

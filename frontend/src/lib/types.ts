@@ -449,6 +449,16 @@ export interface PlacementOut {
   image_small: string | null;
   image_large: string | null;
   is_owned: boolean;
+  insert_name?: string | null;
+}
+
+export interface InsertAssetOut {
+  id: number;
+  name: string;
+  width_pockets: number;
+  height_pockets: number;
+  dpi: number | null;
+  source_note: string | null;
 }
 
 export interface BinderLayoutOut extends BinderOut {

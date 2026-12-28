@@ -246,10 +246,10 @@ def _derive_variants(
         )
 
     existing: dict[int, dict[str, CardVariant]] = {card.id: {} for card in cards}
-    for row in db.execute(
+    for v in db.execute(
         select(CardVariant).join(Card).where(Card.set_id == set_row.id)
     ).scalars():
-        existing[row.card_id][str(row.variant)] = row
+        existing[v.card_id][str(v.variant)] = v
 
     n_touched = 0
     priced_card_ids: list[int] = []

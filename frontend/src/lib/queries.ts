@@ -26,6 +26,7 @@ import type {
   PortfolioValuePointOut,
   SealedProductOut,
   MassEntryBatchOut,
+  InsertAssetOut,
   SensitivityIn,
   SensitivityOut,
   SetDetailOut,
@@ -256,6 +257,54 @@ export function useDeleteBinder() {
     mutationFn: (binderId: number) => api<void>(`/binders/${binderId}`, { method: "DELETE" }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["binders"] });
+    },
+  });
+}
+
+/** Name, page count, notes. The grid can change too, if every placement still fits. */
+export function useUpdateBinder(binderId: number) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: BinderIn) =>
+      api<BinderOut>(`/binders/${binderId}`, { method: "PATCH", body: JSON.stringify(body) }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["binders"] });
+    },
+  });
+}
+
+export function useInserts(enabled = true) {
+  return useQuery({
+    queryKey: ["inserts"],
+    queryFn: () => api<InsertAssetOut[]>("/binders/inserts"),
+    enabled,
+  });
+}
+
+export function useUploadInsert() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (upload: { file: File; name: string; width: number; height: number }) => {
+      const body = new FormData();
+      body.append("file", upload.file);
+      body.append("name", upload.name);
+      body.append("width_pockets", String(upload.width));
+      body.append("height_pockets", String(upload.height));
+      return api<InsertAssetOut>("/binders/inserts", { method: "POST", body });
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["inserts"] });
+    },
+  });
+}
+
+export function useDeleteInsert() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (insertId: number) =>
+      api<void>(`/binders/inserts/${insertId}`, { method: "DELETE" }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["inserts"] });
     },
   });
 }

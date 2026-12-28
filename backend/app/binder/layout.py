@@ -388,18 +388,3 @@ def auto_layout(
 
 
 _UNSET = object()
-
-
-def auto_layout_michi(**kwargs):
-    """Cluster -> allocate spreads -> pick template -> assign -> score. See spec for weights.
-
-    Colour work is CIELAB / deltaE2000, never RGB. RGB distance does not match perception
-    and produces visibly wrong colour-themed pages.
-    """
-    raise NotImplementedError  # TODO(phase-3.8)
-
-
-def score_layout(**kwargs) -> float:
-    """0.30*symmetry + 0.25*colour_coherence + 0.20*hero_centrality
-       + 0.15*fill_balance - 0.10*orphan_penalty"""
-    raise NotImplementedError  # TODO(phase-3.8)

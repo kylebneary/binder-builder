@@ -16,6 +16,7 @@ from app.binder.michi import (
     auto_layout_michi,
     cluster_pool,
     colour_coherence,
+    evolution_lines,
     fill_balance,
     hero_centrality,
     orphan_penalty,
@@ -442,3 +443,38 @@ def test_placements_respect_the_gutter_storage_convention():
 def test_a_binder_with_no_usable_templates_says_so():
     with pytest.raises(ValueError, match="No 4x4 templates"):
         auto_layout_michi([_card(1)], load_templates(TEMPLATE_DIR), rows=4, cols=4)
+
+
+def test_evolution_lines_join_stages_through_the_catalogue():
+    lines = evolution_lines(
+        [
+            ("Charmander", 4, None),
+            ("Charmeleon", 5, "Charmander"),
+            ("Charizard ex", 6, "Charmeleon"),
+            ("Charizard V", 6, None),
+            ("Charizard VMAX", 6, "Charizard V"),
+            # Two species revived from one Trainer card are not related.
+            ("Omanyte", 138, "Mysterious Fossil"),
+            ("Kabuto", 140, "Mysterious Fossil"),
+            ("Pichu", 172, None),
+            ("Pikachu", 25, "Pichu"),
+        ]
+    )
+    assert lines == {4: 4, 5: 4, 6: 4, 138: 138, 140: 140, 172: 25, 25: 25}
+
+
+def test_evolution_clustering_groups_a_line_across_species():
+    cards = [_card(i, dex=dex) for i, dex in enumerate([4, 5, 6, 6, 25, 25, 25, 25])]
+    for card in cards:
+        card.evolution_line = 4 if card.pokedex_number < 7 else 25
+    groups = cluster_pool(cards, ClusterKey.EVOLUTION)
+    assert [[c.pokedex_number for c in g] for g in groups] == [[25] * 4, [4, 5, 6, 6]]
+
+
+def test_no_card_is_lost_to_a_group_bigger_than_the_templates():
+    """Fourteen cards of one species, and a template library that tops out at nine."""
+    slots = [{"row": r, "col": c} for r in range(3) for c in range(3)]
+    small = _template(rows=3, cols=3, slots=slots)
+    cards = [_card(i, dex=25) for i in range(14)]
+    result = auto_layout_michi(cards, [small], pages=10)
+    assert result.placed == 14

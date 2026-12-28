@@ -4,13 +4,16 @@ Placement edits go through one batch endpoint rather than per-pocket calls: a dr
 two cards is a single gesture, and keeping it a single request is what lets the client undo it
 with one inverse call.
 """
+import shutil
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.orm import Session
+from starlette.background import BackgroundTask
 
 from app.api.deps import get_db
 from app.api.schemas import (
@@ -25,7 +28,7 @@ from app.api.schemas import (
     PlacementBatchIn,
     PlacementOut,
 )
-from app.binder.export import SHEETS_MM, ExportError
+from app.binder.export import SHEETS_MM, CutMode, ExportError
 from app.binder.layout import AutoLayoutMode, PlacementSpec
 from app.binder.michi import ClusterKey, ScoreWeights
 from app.services import binder as binder_service
@@ -95,6 +98,15 @@ async def upload_insert(
     except InsertError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return InsertAssetOut.model_validate(asset)
+
+
+@router.get("/inserts/{insert_id}/preview")
+def preview_insert(insert_id: int, db: Session = Depends(get_db)) -> FileResponse:
+    asset = inserts_service.get_insert(db, insert_id)
+    preview = inserts_service.insert_preview(asset) if asset is not None else None
+    if preview is None:
+        raise HTTPException(status_code=404, detail=f"No image for insert {insert_id}")
+    return FileResponse(preview, media_type="image/jpeg")
 
 
 @router.delete("/inserts/{insert_id}", status_code=204)
@@ -234,19 +246,36 @@ def import_layout(binder_id: int, payload: dict, db: Session = Depends(get_db)) 
 # and what the CLI needs anyway.
 
 
+def _export_file(name: str, media_type: str, write: Callable[[Path], object]) -> FileResponse:
+    folder = Path(tempfile.mkdtemp(prefix="bb-export-"))
+    remove_folder = BackgroundTask(shutil.rmtree, folder, ignore_errors=True)
+    try:
+        write(folder / name)
+    except ExportError as exc:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return FileResponse(
+        folder / name, media_type=media_type, filename=name, background=remove_folder
+    )
+
+
 @router.get("/{binder_id}/export/inserts.pdf")
 def export_inserts(
     binder_id: int,
     page_size: Annotated[str, Query(description=f"One of: {', '.join(SHEETS_MM)}")] = "letter",
+    cut: Annotated[
+        CutMode, Query(description="One piece per insert, or a card-size piece per pocket.")
+    ] = CutMode.WHOLE,
     db: Session = Depends(get_db),
 ) -> FileResponse:
     """The print deliverable: every placed insert at exact trim size, bled, with crop marks."""
-    tmp = Path(tempfile.mkdtemp(prefix="bb-inserts-")) / f"binder-{binder_id}-inserts.pdf"
-    try:
-        binder_export.export_binder_inserts_pdf(db, binder_id, tmp, page_size=page_size)
-    except ExportError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return FileResponse(tmp, media_type="application/pdf", filename=tmp.name)
+    return _export_file(
+        f"binder-{binder_id}-inserts.pdf",
+        "application/pdf",
+        lambda path: binder_export.export_binder_inserts_pdf(
+            db, binder_id, path, page_size=page_size, cut=cut
+        ),
+    )
 
 
 @router.get("/{binder_id}/export/spread/{spread_index}.png")
@@ -257,13 +286,13 @@ def export_spread(
     db: Session = Depends(get_db),
 ) -> FileResponse:
     """Preview one facing pair at true proportions."""
-    name = f"binder-{binder_id}-spread-{spread_index}.png"
-    tmp = Path(tempfile.mkdtemp(prefix="bb-spread-")) / name
-    try:
-        binder_export.export_binder_spread_png(db, binder_id, spread_index, tmp, dpi=dpi)
-    except ExportError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return FileResponse(tmp, media_type="image/png", filename=tmp.name)
+    return _export_file(
+        f"binder-{binder_id}-spread-{spread_index}.png",
+        "image/png",
+        lambda path: binder_export.export_binder_spread_png(
+            db, binder_id, spread_index, path, dpi=dpi
+        ),
+    )
 
 
 @router.post("/{binder_id}/michi-layout", response_model=MichiLayoutOut)
@@ -301,7 +330,7 @@ def michi_layout(
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except LayoutError as exc:
-        return JSONResponse(status_code=409, content={"detail": exc.errors})
+        raise HTTPException(status_code=409, detail=exc.errors) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

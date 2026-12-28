@@ -277,7 +277,8 @@ def parse_csv(content: str) -> tuple[dict[str, str], list[ParsedRow]]:
 @dataclass(slots=True)
 class ImportRowResult:
     line_number: int
-    # "matched", or why not: "empty", "no_set", "ambiguous_set", "no_card", "no_variant", "duplicate_slot"
+    # "matched", or why not: "empty", "no_set", "ambiguous_set", "no_card", "no_variant",
+    # "duplicate_slot"
     status: str
     detail: str
     card_variant_id: int | None = None
@@ -295,7 +296,7 @@ class _Catalogue:
             if set_row.ptcgo_code:
                 self.by_code.setdefault(set_row.ptcgo_code, []).append(set_row)
             self.by_name.setdefault(set_row.name.strip().lower(), []).append(set_row)
-        self._cards: dict[int, dict[str, list[Card]]] = {}
+        self._cards: dict[int, dict[str | None, list[Card]]] = {}
         self._cards_by_digits: dict[int, dict[int, list[Card]]] = {}
 
     def sets_matching(self, row: ParsedRow) -> list[Set]:
@@ -310,7 +311,7 @@ class _Catalogue:
 
     def cards_numbered(self, set_id: int, number: str) -> list[Card]:
         if set_id not in self._cards:
-            by_number: dict[str, list[Card]] = {}
+            by_number: dict[str | None, list[Card]] = {}
             by_digits: dict[int, list[Card]] = {}
             for card in self.db.execute(
                 select(Card).where(Card.set_id == set_id).options(selectinload(Card.variants))

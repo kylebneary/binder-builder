@@ -10,7 +10,7 @@ import typer
 from rich.console import Console
 from sqlalchemy import func, select
 
-from app.binder.export import ExportError
+from app.binder.export import CutMode, ExportError
 from app.binder.layout import AutoLayoutMode
 from app.binder.michi import ClusterKey, ScoreWeights
 from app.config import get_settings
@@ -1111,6 +1111,11 @@ def binder_export_pdf(
     binder_id: int,
     path: str = typer.Option("inserts.pdf", "--path", help="Where to write the PDF."),
     page_size: str = typer.Option("letter", "--page-size", help="letter | a4"),
+    per_pocket: bool = typer.Option(
+        False,
+        "--per-pocket",
+        help="Cut art into one card-size piece per pocket, for pages with a weld between them.",
+    ),
 ) -> None:
     """Write the print-ready insert sheets.
 
@@ -1119,7 +1124,8 @@ def binder_export_pdf(
     """
     db = SessionLocal()
     try:
-        out = export_binder_inserts_pdf(db, binder_id, path, page_size=page_size)
+        cut = CutMode.PER_POCKET if per_pocket else CutMode.WHOLE
+        out = export_binder_inserts_pdf(db, binder_id, path, page_size=page_size, cut=cut)
     except ExportError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from None
@@ -1252,7 +1258,7 @@ def binder_michi(
     if "colour" in score.unmeasured:
         console.print(
             "[yellow]Colour coherence did not count: no card in this set has a dominant colour "
-            "yet. Run `bb binder extract-colors --set " + set_code + "` first.[/yellow]"
+            "yet. Run `bb binder extract-colors` first.[/yellow]"
         )
 
 

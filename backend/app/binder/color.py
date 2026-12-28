@@ -172,8 +172,8 @@ def dominant_lab(
     from PIL import Image
 
     try:
-        with Image.open(image_path) as img:
-            img = img.convert("RGB")
+        with Image.open(image_path) as image:
+            img = image.convert("RGB")
             w, h = img.size
             left, top, right, bottom = (
                 int(w * art_box[0]), int(h * art_box[1]), int(w * art_box[2]), int(h * art_box[3])

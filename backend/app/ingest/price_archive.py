@@ -118,8 +118,8 @@ def backfill_prices(
     simply be started again. Each day is its own transaction. `on_day` hears about each loaded
     day and how many prices it gave.
     """
-    group_by_set = {
-        set_row.id: {set_row.tcgplayer_group_id}
+    groups_by_set: dict[int, set[int]] = {
+        set_row.id: {set_row.tcgplayer_group_id or 0}
         | {
             g.group_id
             for g in default_registry().edition_groups.values()
@@ -142,7 +142,7 @@ def backfill_prices(
                 )
             ).scalars()
         )
-        for set_id in group_by_set
+        for set_id in groups_by_set
     }
     days_by_set = {
         set_id: set(
@@ -167,12 +167,12 @@ def backfill_prices(
         if downloads:
             time.sleep(pause)
         downloads += 1
-        prices = client.fetch_day(day, set().union(*(group_by_set[s] for s in missing)))
+        prices = client.fetch_day(day, {g for s in missing for g in groups_by_set[s]})
         if prices is None:
             log.warning("tcgcsv has no archive for %s", day)
             result.unavailable.append(day)
         else:
-            tracked = set().union(*(products_by_set[s] for s in missing))
+            tracked = {p for s in missing for p in products_by_set[s]}
             prices = [p for p in prices if p.tcgplayer_product_id in tracked]
             upsert_price_points(db, prices, day)
             db.commit()

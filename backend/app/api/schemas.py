@@ -403,12 +403,12 @@ class SensitivityOut(BaseModel):
 
 
 class BinderIn(BaseModel):
-    name: str
-    rows: int = 3
-    cols: int = 3
-    pages: int = 20
+    name: str = Field(min_length=1)
+    rows: int = Field(3, ge=1, le=10)
+    cols: int = Field(3, ge=1, le=10)
+    pages: int = Field(20, ge=1, le=1000)
     is_side_loading: bool = True
-    gutter_mm: int = 6
+    gutter_mm: int = Field(6, ge=0, le=50)
     notes: str | None = None
 
 
@@ -470,6 +470,7 @@ class PlacementOut(BaseModel):
     image_small: str | None = None
     image_large: str | None = None
     is_owned: bool = False
+    insert_name: str | None = None
 
 
 class BinderLayoutOut(BinderOut):

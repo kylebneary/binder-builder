@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.binder.export import (
+    CutMode,
     ExportError,
     InsertPiece,
     RenderPlacement,
@@ -94,6 +95,8 @@ def build_insert_pieces(db: Session, binder_id: int) -> list[InsertPiece]:
                 page_index=p.page_index,
                 row=p.row,
                 col=p.col,
+                pockets_before_gutter=layout.cols - p.col if p.spans_gutter else None,
+                gutter_mm=layout.gutter_mm,
             )
         )
     if missing and not pieces:
@@ -105,13 +108,20 @@ def build_insert_pieces(db: Session, binder_id: int) -> list[InsertPiece]:
 
 
 def export_binder_inserts_pdf(
-    db: Session, binder_id: int, out_path: str | Path, *, page_size: str = "letter"
+    db: Session,
+    binder_id: int,
+    out_path: str | Path,
+    *,
+    page_size: str = "letter",
+    cut: CutMode = CutMode.WHOLE,
 ) -> str:
     layout = get_binder_layout(db, binder_id)
     if layout is None:
         raise ExportError(f"Binder {binder_id} not found.")
     pieces = build_insert_pieces(db, binder_id)
-    return export_inserts_pdf(pieces, out_path, page_size=page_size, binder_name=layout.name)
+    return export_inserts_pdf(
+        pieces, out_path, page_size=page_size, binder_name=layout.name, cut=cut
+    )
 
 
 def export_binder_spread_png(

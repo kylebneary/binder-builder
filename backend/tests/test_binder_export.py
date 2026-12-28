@@ -17,6 +17,7 @@ from app.binder.export import (
     BLEED_MM,
     SHEET_MARGIN_MM,
     SHEETS_MM,
+    CutMode,
     ExportError,
     InsertPiece,
     RenderPlacement,
@@ -36,7 +37,7 @@ from app.services.binder_export import (
     export_binder_inserts_pdf,
     export_binder_spread_png,
 )
-from app.services.inserts import InsertError, delete_insert, save_insert
+from app.services.inserts import InsertError, delete_insert, insert_preview, save_insert
 from PIL import Image
 
 PT_PER_MM = 72 / 25.4
@@ -387,3 +388,46 @@ def test_cover_size_covers_on_the_other_axis_too():
 def test_cover_size_rejects_an_empty_source():
     with pytest.raises(ExportError, match="no pixel dimensions"):
         cover_size(74.0, 99.0, 0, 100)
+
+
+# --- cutting art per pocket -----------------------------------------------------------------------
+
+
+def test_per_pocket_pieces_are_card_size_and_show_their_own_pocket():
+    parts = _piece(w=3, h=2, row=1, col=0).per_pocket()
+    assert len(parts) == 6
+    assert {(p.trim_w_mm, p.trim_h_mm) for p in parts} == {(63.0, 88.0)}
+    # Same spot in every pocket, so neighbours are one pocket pitch apart in the art.
+    by_pocket = {p.window: p.window_origin_mm for p in parts}
+    assert by_pocket[1, 0] == (3.5, 3.5)
+    assert by_pocket[1, 2] == (3.5 + 2 * POCKET_W_MM, 3.5)
+    assert by_pocket[0, 0] == (3.5, 3.5 + POCKET_H_MM)
+    assert parts[-1].caption.startswith("p1 r3c3")
+
+
+def test_per_pocket_art_across_the_gutter_skips_what_the_gutter_hides():
+    # Starts in the left page's last column of a 3-wide binder and covers one pocket each side.
+    whole = _piece(w=2, h=1, page=2, row=0, col=2)
+    whole.pockets_before_gutter, whole.gutter_mm = 1, 6.0
+    left, right = whole.per_pocket()
+    assert right.window_origin_mm[0] - left.window_origin_mm[0] == POCKET_W_MM + 6.0
+    assert left.caption.startswith("p3 r1c3")
+    assert right.caption.startswith("p4 r1c1")
+    assert whole.trim_w_mm == 2 * POCKET_W_MM  # uncut, it is as it always was
+
+
+def test_per_pocket_export_prints_every_piece(db, image_cache, tmp_path):
+    binder, _ = _binder_with_insert(db, image_cache, row_span=2, col_span=2)
+    out = tmp_path / "cut.pdf"
+    export_binder_inserts_pdf(db, binder.id, out, cut=CutMode.PER_POCKET)
+    # Four card-size pieces fit one Letter sheet.
+    assert len(_media_boxes(out.read_bytes())) == 1
+
+
+def test_preview_is_small_and_reused(db, image_cache):
+    _, asset = _binder_with_insert(db, image_cache)
+    preview = insert_preview(asset)
+    with Image.open(preview) as image:
+        assert max(image.size) == 700
+    made = preview.stat().st_mtime_ns
+    assert insert_preview(asset).stat().st_mtime_ns == made

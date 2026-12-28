@@ -32,6 +32,7 @@ class CardDTO:
     national_pokedex_numbers: list[int]
     image_small: str | None
     image_large: str | None
+    evolves_from: str | None = None
 
 
 @dataclass(slots=True)

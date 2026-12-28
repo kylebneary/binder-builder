@@ -74,6 +74,7 @@ def _copy_card(row: Card, set_row: Set, dto: CardDTO) -> None:
     row.subtypes = dto.subtypes
     row.types = dto.types
     row.national_pokedex_numbers = dto.national_pokedex_numbers
+    row.evolves_from = dto.evolves_from
     row.image_small = dto.image_small
     row.image_large = dto.image_large
 

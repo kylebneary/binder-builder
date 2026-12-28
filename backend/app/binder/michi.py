@@ -59,6 +59,8 @@ class MichiCard:
     rarity: str | None = None
     artist: str | None = None
     pokedex_number: int | None = None
+    # Shared by every species of one evolution line; see `evolution_lines`.
+    evolution_line: int | None = None
     lab: tuple[float, float, float] | None = None
     market_value: float | None = None
     is_hero: bool = False
@@ -115,7 +117,33 @@ class SpreadPlan:
 # --- 1. clustering ------------------------------------------------------------------------------
 
 
+def evolution_lines(species: Iterable[tuple[str, int, str | None]]) -> dict[int, int]:
+    """{pokedex number: line}, from (card name, pokedex number, evolves-from name) rows.
+
+    A line is named by its lowest pokedex number. Give it the whole catalogue, not just the pool:
+    Charizard joins Charmander through Charmeleon even if the pool has no Charmeleon.
+    """
+    rows = list(species)
+    number_by_name = {name: number for name, number, _ in rows}
+    parent: dict[int, int] = {number: number for _, number, _ in rows}
+
+    def line_of(number: int) -> int:
+        while parent[number] != number:
+            parent[number] = parent[parent[number]]
+            number = parent[number]
+        return number
+
+    for _, number, evolves_from in rows:
+        # A name that is not a Pokemon ("Mysterious Fossil") would tie unrelated species together.
+        if evolves_from in number_by_name:
+            a, b = line_of(number), line_of(number_by_name[evolves_from])
+            parent[max(a, b)] = min(a, b)
+    return {number: line_of(number) for number in parent}
+
+
 def _group_value(card: MichiCard, key: ClusterKey) -> str | None:
+    if key is ClusterKey.EVOLUTION and card.evolution_line is not None:
+        return str(card.evolution_line)
     if key is ClusterKey.SPECIES or key is ClusterKey.EVOLUTION:
         return str(card.pokedex_number) if card.pokedex_number is not None else None
     if key is ClusterKey.ARTIST:
@@ -439,7 +467,9 @@ def auto_layout_michi(
             + " -- add one to data/binder_templates/."
         )
 
-    groups = cluster_pool(cards, cluster_key)
+    # A group bigger than every template would have its extra cards left out of the binder.
+    largest = max(t.card_capacity for t in usable)
+    groups = cluster_pool(cards, cluster_key, max_size=min(MAX_GROUP, largest))
     max_spreads = max(1, pages // 2)
     groups = groups[:max_spreads]
 

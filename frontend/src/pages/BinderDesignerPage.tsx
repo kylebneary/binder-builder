@@ -8,6 +8,7 @@ import {
   useDraggable,
   useSensor,
   useSensors,
+  type Collision,
   type CollisionDetection,
   type DragEndEvent,
   type DragStartEvent,
@@ -19,6 +20,7 @@ import { DEFAULT_MICHI_WEIGHTS } from "../lib/types";
 import { variantLabel } from "../lib/variants";
 import { PlacedCard, parsePocketId } from "../components/BinderPocket";
 import BinderContents from "../components/BinderContents";
+import InsertsPanel, { InsertGhost } from "../components/InsertsPanel";
 import SpreadView from "../components/SpreadView";
 import {
   Button,
@@ -45,7 +47,14 @@ import {
   useSetDetail,
   useSets,
 } from "../lib/queries";
-import type { CardOut, CardSearchItem, PlacementBatchIn, PlacementOut } from "../lib/types";
+import { asUpsert, cellOf, fitAt, placeEdit, sameCell } from "../lib/spread";
+import type {
+  CardOut,
+  CardSearchItem,
+  InsertAssetOut,
+  PlacementBatchIn,
+  PlacementOut,
+} from "../lib/types";
 
 const DEMO_MODE = import.meta.env.VITE_DEMO_MODE === "true";
 const POOL_LIMIT = 500;
@@ -62,22 +71,6 @@ const POOL_LIMIT = 500;
 interface Edit {
   apply: PlacementBatchIn;
   invert: PlacementBatchIn;
-}
-
-/** A placement expressed as the upsert that would recreate it. */
-function asUpsert(p: PlacementOut, at?: { page_index: number; row: number; col: number }) {
-  return {
-    page_index: at?.page_index ?? p.page_index,
-    row: at?.row ?? p.row,
-    col: at?.col ?? p.col,
-    kind: p.kind,
-    row_span: p.row_span,
-    col_span: p.col_span,
-    card_variant_id: p.card_variant_id,
-    insert_asset_id: p.insert_asset_id,
-    spans_gutter: p.spans_gutter,
-    z_order: p.z_order,
-  };
 }
 
 /**
@@ -179,16 +172,31 @@ function PoolCard({ entry }: { entry: PoolEntry }) {
  */
 const collisionDetection: CollisionDetection = (args) => {
   const underPointer = pointerWithin(args);
-  return underPointer.length > 0 ? underPointer : closestCenter(args);
+  if (underPointer.length === 0) return closestCenter(args);
+  // Art over several pockets lies on top of the pockets it covers. The smallest hit is the pocket
+  // itself, so art can be moved by a single pocket.
+  const area = (c: Collision) => {
+    const rect = args.droppableRects.get(c.id);
+    return rect ? rect.width * rect.height : Infinity;
+  };
+  return underPointer.sort((a, b) => area(a) - area(b));
 };
 
 /** The adjustable score terms, in the order docs/05-binder-spec.md lists them. */
 const WEIGHT_FIELDS: { key: keyof MichiWeights; label: string; hint: string }[] = [
   { key: "symmetry", label: "symmetry", hint: "Placements mirrored about the spread's centre" },
-  { key: "colour", label: "colour", hint: "Adjacent cards close in CIELAB (needs extracted colours)" },
+  {
+    key: "colour",
+    label: "colour",
+    hint: "Adjacent cards close in CIELAB (needs extracted colours)",
+  },
   { key: "hero", label: "hero", hint: "How central the spread's standout card sits" },
   { key: "fill", label: "fill", hint: "Empty pockets spread evenly rather than piled on one page" },
-  { key: "orphan", label: "orphan", hint: "Penalty when a group is split across non-adjacent spreads" },
+  {
+    key: "orphan",
+    label: "orphan",
+    hint: "Penalty when a group is split across non-adjacent spreads",
+  },
 ];
 
 /** Fetch a binary export and hand it to the browser as a download.
@@ -248,22 +256,25 @@ export default function BinderDesignerPage() {
   const [pageSize, setPageSize] = useState<"letter" | "a4">("letter");
   const [clusterKey, setClusterKey] = useState<ClusterKey>("species");
   const [weights, setWeights] = useState<MichiWeights>(DEFAULT_MICHI_WEIGHTS);
+  const [cut, setCut] = useState<"whole" | "per_pocket">("whole");
   const [exporting, setExporting] = useState<"pdf" | "png" | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [poolSource, setPoolSource] = useState<"set" | "goal">(initialGoal ? "goal" : "set");
   const [poolSetId, setPoolSetId] = useState<string>("");
   const [poolGoalId, setPoolGoalId] = useState<string>(initialGoal ?? "");
+  const [tray, setTray] = useState<"cards" | "art">("cards");
   const [ownedOnly, setOwnedOnly] = useState(false);
   const [dragging, setDragging] = useState<
-    { kind: "pool"; entry: PoolEntry } | { kind: "placement"; placement: PlacementOut } | null
+    | { kind: "pool"; entry: PoolEntry }
+    | { kind: "insert"; insert: InsertAssetOut }
+    | { kind: "placement"; placement: PlacementOut }
+    | null
   >(null);
   const [undoStack, setUndoStack] = useState<Edit[]>([]);
   const [redoStack, setRedoStack] = useState<Edit[]>([]);
   const [mode, setMode] = useState<"set_order" | "rarity_tiered" | "michi">("set_order");
 
-  const { data: poolSet } = useSetDetail(
-    poolSource === "set" ? poolSetId || undefined : undefined,
-  );
+  const { data: poolSet } = useSetDetail(poolSource === "set" ? poolSetId || undefined : undefined);
   // A goal's cards, every printing it holds, in release order. Capped at the endpoint's page
   // limit: the pool is for hand-placing, and auto-layout reads the whole goal server-side.
   const { data: poolGoal } = useCardSearch(
@@ -275,10 +286,13 @@ export default function BinderDesignerPage() {
       ? poolSet && { set_id: poolSet.id }
       : poolGoalId !== "" && { goal_id: Number(poolGoalId) };
 
-  const sensors = useSensors(useSensor(PointerSensor, {
-    // A few pixels of slop, so a click on the remove button is not read as a drag.
-    activationConstraint: { distance: 4 },
-  }), useSensor(KeyboardSensor));
+  const sensors = useSensors(
+    useSensor(PointerSensor, {
+      // A few pixels of slop, so a click on the remove button is not read as a drag.
+      activationConstraint: { distance: 4 },
+    }),
+    useSensor(KeyboardSensor),
+  );
 
   const byCell = useMemo(() => {
     const m = new Map<string, PlacementOut>();
@@ -336,6 +350,7 @@ export default function BinderDesignerPage() {
   function handleDragStart(event: DragStartEvent) {
     const data = event.active.data.current;
     if (data?.entry) setDragging({ kind: "pool", entry: data.entry as PoolEntry });
+    else if (data?.insert) setDragging({ kind: "insert", insert: data.insert as InsertAssetOut });
     else if (data?.placementId) {
       const from = data.from as { pageIndex: number; row: number; col: number };
       const placement = byCell.get(`${from.pageIndex}:${from.row}:${from.col}`);
@@ -348,58 +363,40 @@ export default function BinderDesignerPage() {
     const overId = event.over?.id;
     if (typeof overId !== "string" || !overId.startsWith("pocket:")) return;
 
-    const to = parsePocketId(overId);
-    const target = byCell.get(`${to.pageIndex}:${to.row}:${to.col}`);
+    if (!layout) return;
+    const { pageIndex, row, col } = parsePocketId(overId);
+    const at = { page_index: pageIndex, row, col };
     const data = event.active.data.current;
 
-    // Dropping a card from the collection pool.
     if (data?.variantId) {
-      const cell = { page_index: to.pageIndex, row: to.row, col: to.col };
-      run({
-        apply: { upserts: [{ ...cell, kind: "card", card_variant_id: data.variantId as number }] },
-        invert: target
-          ? { upserts: [asUpsert(target)] }
-          : { clears: [cell] },
-      });
+      const card = { kind: "card" as const, card_variant_id: data.variantId as number };
+      run(placeEdit(fitAt(card, at, layout), layout.placements, layout));
+      return;
+    }
+
+    if (data?.insert) {
+      const insert = data.insert as InsertAssetOut;
+      const art = {
+        kind: "insert" as const,
+        insert_asset_id: insert.id,
+        row_span: insert.height_pockets,
+        col_span: insert.width_pockets,
+      };
+      run(placeEdit(fitAt(art, at, layout), layout.placements, layout));
       return;
     }
 
     // Moving a placement already in the binder.
     const from = data?.from as { pageIndex: number; row: number; col: number } | undefined;
-    if (!from) return;
-    const source = byCell.get(`${from.pageIndex}:${from.row}:${from.col}`);
-    if (!source) return;
-    const fromCell = { page_index: from.pageIndex, row: from.row, col: from.col };
-    const toCell = { page_index: to.pageIndex, row: to.row, col: to.col };
-    if (
-      fromCell.page_index === toCell.page_index &&
-      fromCell.row === toCell.row &&
-      fromCell.col === toCell.col
-    ) {
-      return;
-    }
-
-    if (target) {
-      // Drop onto an occupied pocket swaps the two, per docs/05-binder-spec.md.
-      run({
-        apply: { upserts: [asUpsert(source, toCell), asUpsert(target, fromCell)] },
-        invert: { upserts: [asUpsert(source, fromCell), asUpsert(target, toCell)] },
-      });
-    } else {
-      run({
-        apply: { upserts: [asUpsert(source, toCell)], clears: [fromCell] },
-        invert: { upserts: [asUpsert(source, fromCell)], clears: [toCell] },
-      });
-    }
+    const moving = from && byCell.get(`${from.pageIndex}:${from.row}:${from.col}`);
+    if (!moving) return;
+    const moved = fitAt(asUpsert(moving), at, layout);
+    if (sameCell(moved, moving)) return;
+    run(placeEdit(moved, layout.placements, layout, moving));
   }
 
   function handleRemove(placement: PlacementOut) {
-    const cell = {
-      page_index: placement.page_index,
-      row: placement.row,
-      col: placement.col,
-    };
-    run({ apply: { clears: [cell] }, invert: { upserts: [asUpsert(placement)] } });
+    run({ apply: { clears: [cellOf(placement)] }, invert: { upserts: [asUpsert(placement)] } });
   }
 
   function handleMichiLayout() {
@@ -449,7 +446,7 @@ export default function BinderDesignerPage() {
     try {
       if (kind === "pdf") {
         await downloadExport(
-          `/api/v1/binders/${exportBinderId}/export/inserts.pdf?page_size=${pageSize}`,
+          `/api/v1/binders/${exportBinderId}/export/inserts.pdf?page_size=${pageSize}&cut=${cut}`,
           `${slug}-inserts-${pageSize}.pdf`,
         );
       } else {
@@ -466,7 +463,9 @@ export default function BinderDesignerPage() {
   }
 
   const poolEntries = (
-    poolSource === "set" ? setPoolEntries(poolSet?.cards ?? []) : goalPoolEntries(poolGoal?.cards ?? [])
+    poolSource === "set"
+      ? setPoolEntries(poolSet?.cards ?? [])
+      : goalPoolEntries(poolGoal?.cards ?? [])
   ).filter((e) => !ownedOnly || e.owned);
   const poolTruncated = poolSource === "goal" && poolGoal && poolGoal.total > poolGoal.cards.length;
 
@@ -479,9 +478,7 @@ export default function BinderDesignerPage() {
         }`}
         back={{ to: "/binders", label: "Binders" }}
       >
-        {layout.not_owned_count > 0 && (
-          <Tag tone="warn">{layout.not_owned_count} NOT OWNED</Tag>
-        )}
+        {layout.not_owned_count > 0 && <Tag tone="warn">{layout.not_owned_count} NOT OWNED</Tag>}
         <Tag tone="neutral">{layout.placements.length} PLACED</Tag>
         <Button variant="secondary" onClick={undo} disabled={!undoStack.length}>
           Undo
@@ -495,6 +492,14 @@ export default function BinderDesignerPage() {
           options={[
             { value: "letter", label: "LETTER" },
             { value: "a4", label: "A4" },
+          ]}
+        />
+        <Segmented<"whole" | "per_pocket">
+          value={cut}
+          onChange={setCut}
+          options={[
+            { value: "whole", label: "WHOLE ART" },
+            { value: "per_pocket", label: "CUT TO POCKETS" },
           ]}
         />
         <Button
@@ -528,215 +533,246 @@ export default function BinderDesignerPage() {
       )}
 
       <DndContext
-          sensors={sensors}
-          collisionDetection={collisionDetection}
-          onDragStart={handleDragStart}
-          onDragEnd={handleDragEnd}
-        >
-        <div className="flex flex-col gap-5 xl:flex-row">
-          <Panel className="flex w-full flex-none flex-col gap-3 p-4 lg:w-72">
-            <SectionLabel>Card pool</SectionLabel>
-
+        sensors={sensors}
+        collisionDetection={collisionDetection}
+        onDragStart={handleDragStart}
+        onDragEnd={handleDragEnd}
+      >
+        <div className="flex flex-col gap-5 lg:flex-row lg:flex-wrap xl:flex-nowrap">
+          <div className="flex w-full flex-none flex-col gap-3 lg:w-72">
+            {/* Uploading needs somewhere to keep the picture, which the demo does not have. */}
             {!DEMO_MODE && (
               <Segmented
-                value={poolSource}
-                onChange={setPoolSource}
+                className="self-start"
+                value={tray}
+                onChange={setTray}
                 options={[
-                  { value: "set", label: "a set" },
-                  { value: "goal", label: "a goal" },
+                  { value: "cards", label: "cards" },
+                  { value: "art", label: "art inserts" },
                 ]}
               />
             )}
-
-            {poolSource === "set" ? (
-              <Field label="Set">
-                <Select value={poolSetId} onChange={(e) => setPoolSetId(e.target.value)}>
-                  <option value="">Choose a set...</option>
-                  {sets?.map((s) => (
-                    <option key={s.ptcg_set_id} value={s.ptcg_set_id}>
-                      {s.name}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
+            {tray === "art" ? (
+              <Panel className="p-4">
+                <InsertsPanel rows={layout.rows} cols={layout.cols} />
+              </Panel>
             ) : (
-              <Field
-                label="Goal"
-                hint={goals && goals.length === 0 ? "No goals yet -- make one on Goals." : undefined}
-              >
-                <Select value={poolGoalId} onChange={(e) => setPoolGoalId(e.target.value)}>
-                  <option value="">Choose a goal...</option>
-                  {goals?.map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.name}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-            )}
+              <Panel className="flex w-full flex-none flex-col gap-3 p-4">
+                <SectionLabel>Card pool</SectionLabel>
 
-            <div className="flex items-center gap-2">
-              <Chip active={ownedOnly} onClick={() => setOwnedOnly((v) => !v)}>
-                owned only
-              </Chip>
-              <span className="font-mono text-[11px] text-ink-3">{poolEntries.length} cards</span>
-            </div>
-            {poolTruncated && (
-              <p className="text-[11px] text-ink-3">
-                Showing the first {POOL_LIMIT} of {poolGoal.total} cards. Fill binder lays out all
-                of them.
-              </p>
-            )}
-
-            {source && (
-              <div className="flex flex-col gap-2 border-t border-line pt-3">
-                <SectionLabel>Auto-layout</SectionLabel>
-                <Segmented
-                  value={mode}
-                  onChange={(v) => setMode(v)}
-                  options={[
-                    { value: "set_order", label: "set order" },
-                    { value: "rarity_tiered", label: "rarity" },
-                    { value: "michi", label: "michi" },
-                  ]}
-                />
-
-                {mode === "michi" && (
-                  <div className="flex flex-col gap-2 rounded-lg border border-line bg-inset p-2.5">
-                    <label className="font-mono text-[11px] uppercase tracking-[0.08em] text-ink-3">
-                      Group by
-                    </label>
-                    <Select
-                      value={clusterKey}
-                      onChange={(e) => setClusterKey(e.target.value as ClusterKey)}
-                      aria-label="Michi cluster key"
-                    >
-                      <option value="species">Pokemon species</option>
-                      <option value="artist">Illustrator</option>
-                      <option value="colour">Dominant colour</option>
-                      <option value="evolution">Evolution line</option>
-                    </Select>
-
-                    <div className="flex items-center justify-between">
-                      <SectionLabel>Score weights</SectionLabel>
-                      <button
-                        type="button"
-                        className="font-mono text-[10.5px] text-ink-3 underline hover:text-ink"
-                        onClick={() => setWeights(DEFAULT_MICHI_WEIGHTS)}
-                      >
-                        reset
-                      </button>
-                    </div>
-                    {WEIGHT_FIELDS.map(({ key, label, hint }) => (
-                      <div key={String(key)} className="flex items-center gap-2">
-                        <span
-                          className="w-[68px] shrink-0 font-mono text-[10.5px] text-ink-3"
-                          title={hint}
-                        >
-                          {label}
-                        </span>
-                        <input
-                          type="range"
-                          min={0}
-                          max={1}
-                          step={0.05}
-                          value={weights[key]}
-                          aria-label={`${label} weight`}
-                          onChange={(e) =>
-                            setWeights((prev: MichiWeights) => ({ ...prev, [key]: Number(e.target.value) }))
-                          }
-                          className="h-1 flex-1 accent-accent"
-                        />
-                        <span className="w-8 shrink-0 text-right font-mono text-[10.5px] text-ink-2">
-                          {weights[key].toFixed(2)}
-                        </span>
-                      </div>
-                    ))}
-                    <p className="text-[10.5px] leading-snug text-ink-3">
-                      Weights are taste, not truth — they decide which of the best-of-24 candidate
-                      layouts wins. Colour needs <code>bb binder extract-colors</code> to have run.
-                    </p>
-                  </div>
+                {!DEMO_MODE && (
+                  <Segmented
+                    value={poolSource}
+                    onChange={setPoolSource}
+                    options={[
+                      { value: "set", label: "a set" },
+                      { value: "goal", label: "a goal" },
+                    ]}
+                  />
                 )}
 
-                <Button
-                  variant="secondary"
-                  onClick={mode === "michi" ? handleMichiLayout : handleAutoLayout}
-                  disabled={autoLayout.isPending || michiLayout.isPending}
-                >
-                  {autoLayout.isPending || michiLayout.isPending
-                    ? "Laying out..."
-                    : "Fill binder"}
-                </Button>
-                <p className="text-[11px] text-ink-3">
-                  Replaces every placement and clears the undo history.
-                </p>
-                {mode === "michi" && michiLayout.data && (
-                  <div className="flex flex-col gap-1 rounded-lg border border-line bg-inset p-2.5">
-                    <p className="text-[11.5px] text-ink-2">
-                      Placed {michiLayout.data.placed} across {michiLayout.data.groups} spreads
-                      {michiLayout.data.unplaced > 0 &&
-                        `; ${michiLayout.data.unplaced} left over`}
-                      , best of {michiLayout.data.trials}.
+                {poolSource === "set" ? (
+                  <Field label="Set">
+                    <Select value={poolSetId} onChange={(e) => setPoolSetId(e.target.value)}>
+                      <option value="">Choose a set...</option>
+                      {sets?.map((s) => (
+                        <option key={s.ptcg_set_id} value={s.ptcg_set_id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                ) : (
+                  <Field
+                    label="Goal"
+                    hint={
+                      goals && goals.length === 0 ? "No goals yet -- make one on Goals." : undefined
+                    }
+                  >
+                    <Select value={poolGoalId} onChange={(e) => setPoolGoalId(e.target.value)}>
+                      <option value="">Choose a goal...</option>
+                      {goals?.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.name}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <Chip active={ownedOnly} onClick={() => setOwnedOnly((v) => !v)}>
+                    owned only
+                  </Chip>
+                  <span className="font-mono text-[11px] text-ink-3">
+                    {poolEntries.length} cards
+                  </span>
+                </div>
+                {poolTruncated && (
+                  <p className="text-[11px] text-ink-3">
+                    Showing the first {POOL_LIMIT} of {poolGoal.total} cards. Fill binder lays out
+                    all of them.
+                  </p>
+                )}
+
+                {source && (
+                  <div className="flex flex-col gap-2 border-t border-line pt-3">
+                    <SectionLabel>Auto-layout</SectionLabel>
+                    <Segmented
+                      value={mode}
+                      onChange={(v) => setMode(v)}
+                      options={[
+                        { value: "set_order", label: "set order" },
+                        { value: "rarity_tiered", label: "rarity" },
+                        { value: "michi", label: "michi" },
+                      ]}
+                    />
+
+                    {mode === "michi" && (
+                      <div className="flex flex-col gap-2 rounded-lg border border-line bg-inset p-2.5">
+                        <label className="font-mono text-[11px] uppercase tracking-[0.08em] text-ink-3">
+                          Group by
+                        </label>
+                        <Select
+                          value={clusterKey}
+                          onChange={(e) => setClusterKey(e.target.value as ClusterKey)}
+                          aria-label="Michi cluster key"
+                        >
+                          <option value="species">Pokemon species</option>
+                          <option value="artist">Illustrator</option>
+                          <option value="colour">Dominant colour</option>
+                          <option value="evolution">Evolution line</option>
+                        </Select>
+
+                        <div className="flex items-center justify-between">
+                          <SectionLabel>Score weights</SectionLabel>
+                          <button
+                            type="button"
+                            className="font-mono text-[10.5px] text-ink-3 underline hover:text-ink"
+                            onClick={() => setWeights(DEFAULT_MICHI_WEIGHTS)}
+                          >
+                            reset
+                          </button>
+                        </div>
+                        {WEIGHT_FIELDS.map(({ key, label, hint }) => (
+                          <div key={String(key)} className="flex items-center gap-2">
+                            <span
+                              className="w-[68px] shrink-0 font-mono text-[10.5px] text-ink-3"
+                              title={hint}
+                            >
+                              {label}
+                            </span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={1}
+                              step={0.05}
+                              value={weights[key]}
+                              aria-label={`${label} weight`}
+                              onChange={(e) =>
+                                setWeights((prev: MichiWeights) => ({
+                                  ...prev,
+                                  [key]: Number(e.target.value),
+                                }))
+                              }
+                              className="h-1 flex-1 accent-accent"
+                            />
+                            <span className="w-8 shrink-0 text-right font-mono text-[10.5px] text-ink-2">
+                              {weights[key].toFixed(2)}
+                            </span>
+                          </div>
+                        ))}
+                        <p className="text-[10.5px] leading-snug text-ink-3">
+                          Weights are taste, not truth — they decide which of the best-of-24
+                          candidate layouts wins. Colour needs <code>bb binder extract-colors</code>{" "}
+                          to have run.
+                        </p>
+                      </div>
+                    )}
+
+                    <Button
+                      variant="secondary"
+                      onClick={mode === "michi" ? handleMichiLayout : handleAutoLayout}
+                      disabled={autoLayout.isPending || michiLayout.isPending}
+                    >
+                      {autoLayout.isPending || michiLayout.isPending
+                        ? "Laying out..."
+                        : "Fill binder"}
+                    </Button>
+                    <p className="text-[11px] text-ink-3">
+                      Replaces every placement and clears the undo history.
                     </p>
-                    <p className="font-mono text-[11px] text-ink">
-                      score {michiLayout.data.score.total.toFixed(3)}
-                    </p>
-                    {(["symmetry", "colour", "hero", "fill"] as const).map((term) => {
-                      const value = michiLayout.data!.score[term];
-                      return (
-                        <div key={term} className="flex justify-between font-mono text-[10.5px]">
-                          <span className="text-ink-3">{term}</span>
-                          <span className={value === null ? "text-ink-4" : "text-ink-2"}>
-                            {value === null ? "not measured" : value.toFixed(3)}
+                    {mode === "michi" && michiLayout.data && (
+                      <div className="flex flex-col gap-1 rounded-lg border border-line bg-inset p-2.5">
+                        <p className="text-[11.5px] text-ink-2">
+                          Placed {michiLayout.data.placed} across {michiLayout.data.groups} spreads
+                          {michiLayout.data.unplaced > 0 &&
+                            `; ${michiLayout.data.unplaced} left over`}
+                          , best of {michiLayout.data.trials}.
+                        </p>
+                        <p className="font-mono text-[11px] text-ink">
+                          score {michiLayout.data.score.total.toFixed(3)}
+                        </p>
+                        {(["symmetry", "colour", "hero", "fill"] as const).map((term) => {
+                          const value = michiLayout.data!.score[term];
+                          return (
+                            <div
+                              key={term}
+                              className="flex justify-between font-mono text-[10.5px]"
+                            >
+                              <span className="text-ink-3">{term}</span>
+                              <span className={value === null ? "text-ink-4" : "text-ink-2"}>
+                                {value === null ? "not measured" : value.toFixed(3)}
+                              </span>
+                            </div>
+                          );
+                        })}
+                        <div className="flex justify-between font-mono text-[10.5px]">
+                          <span className="text-ink-3">orphan</span>
+                          <span className="text-ink-2">
+                            {michiLayout.data.score.orphan.toFixed(3)} penalty
                           </span>
                         </div>
-                      );
-                    })}
-                    <div className="flex justify-between font-mono text-[10.5px]">
-                      <span className="text-ink-3">orphan</span>
-                      <span className="text-ink-2">
-                        {michiLayout.data.score.orphan.toFixed(3)} penalty
-                      </span>
-                    </div>
-                    {michiLayout.data.score.unmeasured.includes("colour") && (
-                      <p className="text-[10.5px] text-warn-text">
-                        Colour did not count: no card in this pool has an extracted colour yet.
-                      </p>
+                        {michiLayout.data.score.unmeasured.includes("colour") && (
+                          <p className="text-[10.5px] text-warn-text">
+                            Colour did not count: no card in this pool has an extracted colour yet.
+                          </p>
+                        )}
+                      </div>
+                    )}
+                    {michiLayout.isError && (
+                      <Callout tone="danger">{(michiLayout.error as Error).message}</Callout>
+                    )}
+
+                    {autoLayout.data && mode !== "michi" && (
+                      <>
+                        <p className="text-[11.5px] text-ink-2">
+                          Placed {autoLayout.data.placed} across {autoLayout.data.pages_used} pages
+                          {autoLayout.data.unplaced > 0 &&
+                            `; ${autoLayout.data.unplaced} did not fit`}
+                          .
+                        </p>
+                        {autoLayout.data.skipped_no_variant > 0 && (
+                          <Callout tone="warn">
+                            {autoLayout.data.skipped_no_variant} cards in this set have no printing
+                            row, so nothing could be placed for them. Run{" "}
+                            <code>alembic upgrade head</code> or re-ingest this set&rsquo;s cards to
+                            give them an unpriced placeholder.
+                          </Callout>
+                        )}
+                      </>
                     )}
                   </div>
                 )}
-                {michiLayout.isError && (
-                  <Callout tone="danger">{(michiLayout.error as Error).message}</Callout>
-                )}
 
-                {autoLayout.data && mode !== "michi" && (
-                  <>
-                    <p className="text-[11.5px] text-ink-2">
-                      Placed {autoLayout.data.placed} across {autoLayout.data.pages_used} pages
-                      {autoLayout.data.unplaced > 0 &&
-                        `; ${autoLayout.data.unplaced} did not fit`}
-                      .
-                    </p>
-                    {autoLayout.data.skipped_no_variant > 0 && (
-                      <Callout tone="warn">
-                        {autoLayout.data.skipped_no_variant} cards in this set have no printing
-                        row, so nothing could be placed for them. Run{" "}
-                        <code>alembic upgrade head</code> or re-ingest this set&rsquo;s cards to
-                        give them an unpriced placeholder.
-                      </Callout>
-                    )}
-                  </>
-                )}
-              </div>
+                <div className="flex max-h-[60vh] flex-col gap-1.5 overflow-y-auto">
+                  {poolEntries.map((e) => (
+                    <PoolCard key={e.variantId} entry={e} />
+                  ))}
+                </div>
+              </Panel>
             )}
-
-            <div className="flex max-h-[60vh] flex-col gap-1.5 overflow-y-auto">
-              {poolEntries.map((e) => (
-                <PoolCard key={e.variantId} entry={e} />
-              ))}
-            </div>
-          </Panel>
+          </div>
 
           <Panel className="min-w-0 flex-1 p-4">
             <div className="mb-4 flex flex-wrap items-center gap-3">
@@ -790,6 +826,8 @@ export default function BinderDesignerPage() {
                 <div className="hatch h-full w-full rounded-[5px]" />
               )}
             </div>
+          ) : dragging?.kind === "insert" ? (
+            <InsertGhost asset={dragging.insert} />
           ) : null}
         </DragOverlay>
       </DndContext>

@@ -1,3 +1,4 @@
+import { useState } from "react";
 /**
  * Shared primitives for the "Dark studio / Warm paper" design system.
  *
@@ -202,7 +203,10 @@ export function Segmented<T extends string | number>({
 }) {
   return (
     <div
-      className={cx("inline-flex gap-[5px] rounded-lg border border-line bg-inset p-[3px]", className)}
+      className={cx(
+        "inline-flex gap-[5px] rounded-lg border border-line bg-inset p-[3px]",
+        className,
+      )}
     >
       {options.map((o) => {
         const active = o.value === value;
@@ -278,7 +282,10 @@ export function ProgressBar({
       className={cx("h-1 overflow-hidden rounded-full bg-track", className)}
     >
       <div
-        className={cx("h-full transition-[width]", tone === "muted" ? "bg-track-muted" : "bg-accent")}
+        className={cx(
+          "h-full transition-[width]",
+          tone === "muted" ? "bg-track-muted" : "bg-accent",
+        )}
         style={{ width: `${pct}%` }}
       />
     </div>
@@ -319,7 +326,11 @@ export function Stat({
   hint?: string;
 }) {
   const toneClass =
-    tone === "positive" ? "text-accent-text" : tone === "negative" ? "text-danger-text" : "text-ink";
+    tone === "positive"
+      ? "text-accent-text"
+      : tone === "negative"
+        ? "text-danger-text"
+        : "text-ink";
   return (
     <Panel className="flex flex-col gap-1.5 p-4">
       <SectionLabel>{label}</SectionLabel>
@@ -348,7 +359,11 @@ export function Callout({
   } as const;
   return (
     <div
-      className={cx("rounded-lg border px-3.5 py-2.5 text-[12px] leading-[1.55]", tones[tone], className)}
+      className={cx(
+        "rounded-lg border px-3.5 py-2.5 text-[12px] leading-[1.55]",
+        tones[tone],
+        className,
+      )}
     >
       {children}
     </div>
@@ -359,7 +374,11 @@ export function Callout({
 
 export function LoadingState({ label = "Loading" }: { label?: string }) {
   return (
-    <div role="status" aria-live="polite" className="flex items-center gap-2.5 px-6 py-16 text-ink-3">
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex items-center gap-2.5 px-6 py-16 text-ink-3"
+    >
       <span className="h-2 w-2 animate-pulse rounded-full bg-accent" />
       <span className="font-mono text-[12px] uppercase tracking-[0.08em]">{label}</span>
     </div>
@@ -380,7 +399,9 @@ export function EmptyState({ title, children }: { title: string; children?: Reac
   return (
     <Panel className="flex flex-col items-center gap-2 px-6 py-14 text-center">
       <div className="text-[14px] font-semibold text-ink-2">{title}</div>
-      {children && <div className="max-w-md text-[12.5px] leading-[1.6] text-ink-3">{children}</div>}
+      {children && (
+        <div className="max-w-md text-[12.5px] leading-[1.6] text-ink-3">{children}</div>
+      )}
     </Panel>
   );
 }
@@ -443,8 +464,42 @@ export function Tr({
   children: React.ReactNode;
 }) {
   return (
-    <tr className={cx("border-b border-line last:border-0", highlight && "bg-accent-surface", className)}>
+    <tr
+      className={cx(
+        "border-b border-line last:border-0",
+        highlight && "bg-accent-surface",
+        className,
+      )}
+    >
       {children}
     </tr>
+  );
+}
+
+/** A button for something that cannot be undone: the first click asks, the second one does it. */
+export function ConfirmButton({
+  onConfirm,
+  confirmLabel,
+  children,
+  disabled,
+}: {
+  onConfirm: () => void;
+  confirmLabel: string;
+  children: React.ReactNode;
+  disabled?: boolean;
+}) {
+  const [asking, setAsking] = useState(false);
+  return (
+    <Button
+      variant={asking ? "danger" : "secondary"}
+      disabled={disabled}
+      onClick={() => {
+        if (asking) onConfirm();
+        setAsking(!asking);
+      }}
+      onBlur={() => setAsking(false)}
+    >
+      {asking ? confirmLabel : children}
+    </Button>
   );
 }
