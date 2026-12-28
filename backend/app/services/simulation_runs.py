@@ -1,6 +1,7 @@
 """Caching + persistence for simulation runs (docs/02-data-model.md's `simulation_run` table).
 
-Cache key = (goal, strategy, params, n_trials, seed, price_date, profile_version, inputs), per
+Cache key = (goal, strategy, params, n_trials, seed, price_date, profile_version,
+engine_version, inputs), per
 docs/04-optimizer-spec.md's "Cache aggressively... hash that tuple and memoise" -- one row per
 evaluated strategy point, not one row per search invocation, so re-running a search that revisits
 an already-evaluated point is free.
@@ -21,16 +22,21 @@ from sqlalchemy.orm import Session
 
 from app.models import Goal, PricePoint, PullRateProfile, SealedProduct, SimulationRun
 from app.services.collection import get_or_create_default_collection
+from app.services.prices import get_current_prices
 from app.services.simulate import (
+    PoolBuildResult,
+    PriceField,
     build_box_spec,
     build_card_pool,
-    resolve_pull_rate_profile,
-    sealed_unit_price,
 )
-from app.sim.montecarlo import simulate
-from app.sim.optimizer import Objective, search
+from app.sim.montecarlo import ENGINE_VERSION, PullSampler, simulate
+from app.sim.optimizer import Objective, Target, search
 from app.sim.optimizer import sensitivity as sim_sensitivity
 from app.sim.types import BoxSpec, CardPool, CostParams, SimResult, Strategy
+
+# A search compares up to a few hundred strategies. Past the first couple of dozen they are only
+# worse versions of the ones above.
+MAX_RANKED = 25
 
 
 class UnsimulatableStrategyError(ValueError):
@@ -59,6 +65,7 @@ def compute_cache_key(
         "seed": seed,
         "price_date": price_date,
         "profile_version": profile_version,
+        "engine_version": ENGINE_VERSION,
         "inputs": inputs_hash,
     }
     blob = json.dumps(payload, sort_keys=True, default=str)
@@ -97,6 +104,8 @@ def _sim_result_dict(result: SimResult) -> dict:
         "p95": result.p95,
         "p_complete_from_sealed": result.p_complete_from_sealed,
         "expected_cards_remaining": result.expected_cards_remaining,
+        "cost_percentiles": np.round(result.cost_percentiles, 2).tolist(),
+        "remaining_percentiles": np.round(result.remaining_percentiles, 2).tolist(),
         "histogram_counts": counts.tolist(),
         "histogram_edges": edges.tolist(),
         "n_trials": result.n_trials,
@@ -104,9 +113,11 @@ def _sim_result_dict(result: SimResult) -> dict:
     }
 
 
-def _sim_result_from_dict(data: dict) -> SimResult:
+def sim_result_from_dict(data: dict) -> SimResult:
     fields = {k: v for k, v in data.items() if not k.startswith("histogram_")}
     histogram = (np.array(data["histogram_counts"]), np.array(data["histogram_edges"]))
+    for name in ("cost_percentiles", "remaining_percentiles"):
+        fields[name] = np.array(fields[name])
     return SimResult(histogram=histogram, **fields)
 
 
@@ -148,17 +159,12 @@ def _resolve_boxes(
     if sealed_product_ids is not None:
         stmt = stmt.where(SealedProduct.id.in_(sealed_product_ids))
     products = db.execute(stmt).scalars().all()
+    prices = get_current_prices(db, [p.tcgplayer_product_id for p in products])
 
     boxes: dict[int, BoxSpec] = {}
     unsimulatable: list[dict] = []
     for p in products:
-        resolved_profile = resolve_pull_rate_profile(db, p)
-        if resolved_profile is None:
-            unsimulatable.append(
-                {"sealed_product_id": p.id, "name": p.name, "reason": "no pull-rate profile"}
-            )
-            continue
-        if resolved_profile.id != primary_profile.id:
+        if p.pack_config_id not in (None, primary_profile.id):
             unsimulatable.append(
                 {
                     "sealed_product_id": p.id,
@@ -167,8 +173,9 @@ def _resolve_boxes(
                 }
             )
             continue
-        price = sealed_unit_price(db, p)
-        box = build_box_spec(db, p, pool, price)
+        # Sealed products have no sub type; the price feed files them all under "Normal".
+        price = prices.get((p.tcgplayer_product_id, "Normal"))
+        box = build_box_spec(db, p, pool, price["market"] if price else None, primary_profile)
         if box is None:
             reason = "no current price" if p.packs_per_unit else "no packs_per_unit"
             unsimulatable.append({"sealed_product_id": p.id, "name": p.name, "reason": reason})
@@ -207,7 +214,17 @@ class _RunCache:
         self.price_date = price_date
         self.profile_version = profile_version
         self.pool_hash = _pool_hash(pool)
-        self.runs: dict[str, SimulationRun] = {}
+        # Loaded once: a search looks up a hundred or more strategies.
+        self.runs = {
+            run.cache_key: run
+            for run in db.execute(
+                select(SimulationRun).where(
+                    SimulationRun.goal_id == goal_id,
+                    SimulationRun.price_date == price_date,
+                    SimulationRun.engine_version == ENGINE_VERSION,
+                )
+            ).scalars()
+        }
 
     def _key(
         self,
@@ -230,13 +247,14 @@ class _RunCache:
         params: CostParams,
         n_trials: int = 20_000,
         seed: int = 0,
+        sampler: PullSampler | None = None,
     ) -> SimulationRun:
         key = self._key(strategy, boxes, params, n_trials, seed)
-        run = self.runs.get(key) or self.db.execute(
-            select(SimulationRun).where(SimulationRun.cache_key == key)
-        ).scalars().first()
+        run = self.runs.get(key)
         if run is None:
-            result = simulate(strategy, pool, boxes, params, n_trials=n_trials, seed=seed)
+            result = simulate(
+                strategy, pool, boxes, params, n_trials=n_trials, seed=seed, sampler=sampler
+            )
             run = SimulationRun(
                 goal_id=self.goal_id,
                 params_json=_cost_params_dict(params),
@@ -245,13 +263,12 @@ class _RunCache:
                 seed=seed,
                 price_date=self.price_date,
                 profile_version=self.profile_version,
-                engine_version="0.1.0",
+                engine_version=ENGINE_VERSION,
                 cache_key=key,
                 results_json=_sim_result_dict(result),
             )
             self.db.add(run)
-            self.db.flush()
-        self.runs[key] = run
+            self.runs[key] = run
         return run
 
     def simulate(
@@ -262,9 +279,42 @@ class _RunCache:
         params: CostParams,
         n_trials: int = 20_000,
         seed: int = 0,
+        sampler: PullSampler | None = None,
     ) -> SimResult:
-        run = self.run(strategy, pool, boxes, params, n_trials=n_trials, seed=seed)
-        return _sim_result_from_dict(run.results_json)
+        run = self.run(
+            strategy, pool, boxes, params, n_trials=n_trials, seed=seed, sampler=sampler
+        )
+        return sim_result_from_dict(run.results_json)
+
+
+@dataclass(slots=True)
+class _Inputs:
+    """Everything a simulation of one goal reads from the database."""
+
+    profile: PullRateProfile
+    set_id: int
+    collection_id: int
+    pool_result: PoolBuildResult
+    boxes: dict[int, BoxSpec]
+    unsimulatable: list[dict]
+
+
+def _load_inputs(
+    db: Session, goal_id: int, sealed_product_ids: set[int] | None = None
+) -> _Inputs:
+    goal = db.get(Goal, goal_id)
+    if goal is None or goal.set_id is None:
+        raise ValueError(f"Goal {goal_id} not found or has no set")
+    profile = _load_primary_profile(db, goal.set_id)
+    if profile is None:
+        raise ValueError(f"No pull-rate profile for set {goal.set_id}")
+
+    collection_id = get_or_create_default_collection(db).id
+    pool_result = build_card_pool(db, goal.set_id, profile, goal_id, collection_id)
+    boxes, unsimulatable = _resolve_boxes(
+        db, goal.set_id, profile, pool_result.pool, sealed_product_ids
+    )
+    return _Inputs(profile, goal.set_id, collection_id, pool_result, boxes, unsimulatable)
 
 
 def run_and_cache(
@@ -275,23 +325,11 @@ def run_and_cache(
     n_trials: int = 20_000,
     seed: int = 0,
 ) -> SimulationRun:
-    goal = db.get(Goal, goal_id)
-    if goal is None or goal.set_id is None:
-        raise ValueError(f"Goal {goal_id} not found or has no set")
-    profile = _load_primary_profile(db, goal.set_id)
-    if profile is None:
-        raise ValueError(f"No pull-rate profile for set {goal.set_id}")
-
-    collection = get_or_create_default_collection(db)
-    pool_result = build_card_pool(db, goal.set_id, profile, goal_id, collection.id)
-    boxes, unsimulatable = _resolve_boxes(
-        db, goal.set_id, profile, pool_result.pool, set(strategy.units)
-    )
-    _require_simulatable(strategy, boxes, unsimulatable)
-    cache = _RunCache(
-        db, goal_id, _latest_price_date(db), _profile_version(profile), pool_result.pool
-    )
-    run = cache.run(strategy, pool_result.pool, boxes, params, n_trials=n_trials, seed=seed)
+    inputs = _load_inputs(db, goal_id, set(strategy.units))
+    _require_simulatable(strategy, inputs.boxes, inputs.unsimulatable)
+    pool = inputs.pool_result.pool
+    cache = _RunCache(db, goal_id, _latest_price_date(db), _profile_version(inputs.profile), pool)
+    run = cache.run(strategy, pool, inputs.boxes, params, n_trials=n_trials, seed=seed)
     db.commit()
     db.refresh(run)
     return run
@@ -302,48 +340,43 @@ class SearchAndCacheResult:
     runs: list[SimulationRun] = field(default_factory=list)
     unsimulatable: list[dict] = field(default_factory=list)
     uncovered_needed_price_sum: Decimal = Decimal("0")
+    unpriced_needed_count: int = 0
+    # How many strategies were compared; `runs` holds only the best of them.
+    n_evaluated: int = 0
 
 
 def run_search_and_cache(
     db: Session,
     goal_id: int,
-    objective: Objective,
+    objective: Objective | Target,
     params: CostParams,
     n_trials: int = 20_000,
     seed: int = 0,
     sealed_product_ids: set[int] | None = None,
 ) -> SearchAndCacheResult:
-    goal = db.get(Goal, goal_id)
-    if goal is None or goal.set_id is None:
-        raise ValueError(f"Goal {goal_id} not found or has no set")
-    profile = _load_primary_profile(db, goal.set_id)
-    if profile is None:
-        raise ValueError(f"No pull-rate profile for set {goal.set_id}")
-
-    collection = get_or_create_default_collection(db)
-    pool_result = build_card_pool(db, goal.set_id, profile, goal_id, collection.id)
-    boxes, unsimulatable = _resolve_boxes(
-        db, goal.set_id, profile, pool_result.pool, sealed_product_ids
-    )
-
-    cache = _RunCache(
-        db, goal_id, _latest_price_date(db), _profile_version(profile), pool_result.pool
-    )
+    """The best `MAX_RANKED` strategies, best first. The singles-only baseline is always among
+    them, at its own rank or else last."""
+    inputs = _load_inputs(db, goal_id, sealed_product_ids)
+    pool = inputs.pool_result.pool
+    cache = _RunCache(db, goal_id, _latest_price_date(db), _profile_version(inputs.profile), pool)
     ranked = search(
-        objective, pool_result.pool, boxes, params, n_trials=n_trials, seed=seed,
+        objective, pool, inputs.boxes, params, n_trials=n_trials, seed=seed,
         simulate_fn=cache.simulate,
     )
+    shown = ranked[:MAX_RANKED]
+    if not any(not strategy.units for strategy, _ in shown):
+        shown += [row for row in ranked if not row[0].units]
     runs = [
-        cache.run(
-            strategy, pool_result.pool, boxes, params, n_trials=result.n_trials, seed=seed
-        )
-        for strategy, result in ranked
+        cache.run(strategy, pool, inputs.boxes, params, n_trials=result.n_trials, seed=seed)
+        for strategy, result in shown
     ]
     db.commit()
     return SearchAndCacheResult(
         runs=runs,
-        unsimulatable=unsimulatable,
-        uncovered_needed_price_sum=pool_result.uncovered_needed_price_sum,
+        unsimulatable=inputs.unsimulatable,
+        uncovered_needed_price_sum=inputs.pool_result.uncovered_needed_price_sum,
+        unpriced_needed_count=inputs.pool_result.unpriced_needed_count,
+        n_evaluated=len(ranked),
     )
 
 
@@ -358,40 +391,26 @@ def run_sensitivity(
     """Tornado analysis for one strategy vs. the singles-only baseline. Not persisted as a
     `simulation_run` row -- it's a derived, multi-simulation analysis over a single strategy
     rather than a single reproducible run, and would need its own cache-key shape to be worth
-    caching; the underlying `simulate()` calls are already cheap relative to a full `search()`.
+    caching.
 
-    Builds the low/high price-basis pools `sim/optimizer.sensitivity()` needs via
-    `build_card_pool`'s `price_field` parameter -- the piece Milestone B's `sensitivity()` deferred
-    since it needs DB access. Note: `needed` is recomputed independently per price basis (a card
-    priced under "market" but not "low"/"high", or vice versa, would shift which cards count as
-    needed between the three pools) -- a known, minor edge case, not reconciled here.
+    Builds the low/high price-basis pools `sim/optimizer.sensitivity()` needs, which that module
+    cannot do itself without DB access.
     """
-    goal = db.get(Goal, goal_id)
-    if goal is None or goal.set_id is None:
-        raise ValueError(f"Goal {goal_id} not found or has no set")
-    profile = _load_primary_profile(db, goal.set_id)
-    if profile is None:
-        raise ValueError(f"No pull-rate profile for set {goal.set_id}")
+    inputs = _load_inputs(db, goal_id, set(strategy.units))
+    _require_simulatable(strategy, inputs.boxes, inputs.unsimulatable)
 
-    collection = get_or_create_default_collection(db)
-    pool_result = build_card_pool(db, goal.set_id, profile, goal_id, collection.id)
-    low_pool_result = build_card_pool(
-        db, goal.set_id, profile, goal_id, collection.id, price_field="low"
-    )
-    high_pool_result = build_card_pool(
-        db, goal.set_id, profile, goal_id, collection.id, price_field="high"
-    )
-    boxes, unsimulatable = _resolve_boxes(
-        db, goal.set_id, profile, pool_result.pool, set(strategy.units)
-    )
-    _require_simulatable(strategy, boxes, unsimulatable)
+    def _pool_at(price_field: PriceField) -> CardPool:
+        return build_card_pool(
+            db, inputs.set_id, inputs.profile, goal_id, inputs.collection_id,
+            price_field=price_field,
+        ).pool
 
     return sim_sensitivity(
         strategy,
-        pool_result.pool,
-        boxes,
+        inputs.pool_result.pool,
+        inputs.boxes,
         params,
         n_trials=n_trials,
         seed=seed,
-        price_basis_pools={"low": low_pool_result.pool, "high": high_pool_result.pool},
+        price_basis_pools={"low": _pool_at("low"), "high": _pool_at("high")},
     )

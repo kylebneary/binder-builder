@@ -22,8 +22,6 @@ class CostParams:
     sales_tax_rate: Decimal = Decimal("0")
     liquidation_rate: Decimal = Decimal("0.70")
     resale_floor: Decimal = Decimal("2.00")
-    bulk_threshold: Decimal = Decimal("0.35")
-    bulk_lot_price: Decimal | None = None
 
 
 @dataclass(slots=True)

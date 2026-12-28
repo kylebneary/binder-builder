@@ -175,11 +175,17 @@ def test_build_card_pool_scopes_to_profile_rarity_variant_coverage(db):
 
     # Pikachu-reverse_holofoil is excluded: (Common, reverse_holofoil) isn't a slot outcome and
     # there's no box_constraint on "Common" either.
-    assert set(pool.variant_ids.tolist()) == {
+    assert set(pool.variant_ids[:2].tolist()) == {
         seeded["pikachu_normal"].id,
         seeded["charizard_holo"].id,
     }
-    assert pool.rarities == ["Common", "Rare"]
+    # Packs cannot hold these two, but the goal needs them, so they are there to be bought.
+    assert set(pool.variant_ids[2:].tolist()) == {
+        seeded["pikachu_rh"].id,
+        seeded["promo_normal"].id,
+    }
+    assert pool.needed.tolist() == [1, 1, 1, 1]
+    assert pool.rarities == ["Common", "Promo", "Rare"]
     assert result.unpriced_needed_count == 0
 
 

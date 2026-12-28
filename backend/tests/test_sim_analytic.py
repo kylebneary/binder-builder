@@ -13,7 +13,6 @@ def make_pool(entries: list[tuple[float, str, str, bool]]) -> CardPool:
     return CardPool(
         variant_ids=np.arange(n, dtype=np.int64),
         prices=np.array([e[0] for e in entries], dtype=np.float64),
-        resale=np.zeros(n, dtype=np.float64),
         rarity_index=np.array([RARITIES.index(e[1]) for e in entries], dtype=np.int32),
         variant_index=np.array([VARIANTS.index(e[2]) for e in entries], dtype=np.int32),
         needed=np.array([e[3] for e in entries], dtype=bool),

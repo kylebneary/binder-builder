@@ -15,8 +15,8 @@ from app.models import (
     Set,
     SlotOutcome,
 )
-from app.models.enums import GoalType, Variant
-from app.services.goals import materialize_goal_items
+from app.models.enums import Condition, GoalType, Variant
+from app.services.goals import get_goal_need_list, materialize_goal_items
 from app.services.simulation_runs import (
     UnsimulatableStrategyError,
     run_and_cache,
@@ -237,3 +237,48 @@ def test_search_rows_record_the_trial_count_they_ran_at(db):
         db, seeded["goal"].id, Objective.MIN_EXPECTED_COST, CostParams(), n_trials=6000, seed=0
     )
     assert all(r.n_trials == r.results_json["n_trials"] for r in result.runs)
+
+
+def test_cards_packs_cannot_hold_are_in_every_total(db):
+    seeded = _seed(db)
+    promo = Card(
+        ptcg_card_id="sv8-2", set_id=seeded["set"].id, number="2", number_sort=2, name="Promo",
+        rarity="Promo",
+    )
+    db.add(promo)
+    db.flush()
+    db.add(
+        CardVariant(
+            card_id=promo.id, variant=Variant.NORMAL, tcgplayer_product_id=1002,
+            tcgplayer_sub_type_name="Normal", is_canonical=True,
+        )
+    )
+    db.add(
+        PricePoint(
+            tcgplayer_product_id=1002, sub_type_name="Normal", observed_on=date(2026, 8, 25),
+            source="tcgcsv", market=Decimal("7.00"),
+        )
+    )
+    db.commit()
+    materialize_goal_items(db, seeded["goal"])
+    result = _search(db, seeded)
+    assert result.uncovered_needed_price_sum == Decimal("7.00")
+    # Both cards in one order: the promo adds its price and no second shipping charge.
+    assert _baseline_mean(result) == pytest.approx(20 + 7 + 1.29)
+
+
+def test_condition_decides_what_counts_as_owned(db):
+    seeded = _seed(db)
+    db.add(
+        CollectionItem(
+            collection_id=seeded["collection"].id, card_variant_id=seeded["rare_holo"].id,
+            quantity=1, condition=Condition.MP,
+        )
+    )
+    db.commit()
+    assert _baseline_mean(_search(db, seeded)) == 0
+    seeded["goal"].target_condition = Condition.LP
+    db.commit()
+    assert _baseline_mean(_search(db, seeded)) == pytest.approx(21.29)
+    detail = get_goal_need_list(db, seeded["goal"].id, seeded["collection"].id)
+    assert [i.need_qty for i in detail.items] == [1]

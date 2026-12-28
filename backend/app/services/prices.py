@@ -1,4 +1,4 @@
-"""Read-only helpers over the `current_price` view (see docs/02-data-model.md)."""
+"""Read-only helpers for the latest price of a product (see docs/02-data-model.md)."""
 from decimal import Decimal
 from typing import TypedDict
 
@@ -28,12 +28,21 @@ def _to_decimal(value: object) -> Decimal | None:
 def get_current_prices(db: Session, product_ids: list[int]) -> dict[tuple[int, str], CurrentPrice]:
     """Fetch the latest price row for every (tcgplayer_product_id, sub_type_name) pair under
     the given product ids, keyed the same way `card_variant` is (see the "one rule that
-    matters" in docs/02-data-model.md)."""
+    matters" in docs/02-data-model.md).
+
+    The same definition as the `current_price` view, but looking up the latest date for only
+    these products. Filtering the view instead makes the database work out the latest date of
+    every product in the catalogue first."""
     if not product_ids:
         return {}
     stmt = text(
-        "SELECT tcgplayer_product_id, sub_type_name, low, mid, high, market, direct_low, "
-        "observed_on FROM current_price WHERE tcgplayer_product_id IN :product_ids"
+        "SELECT p.tcgplayer_product_id, p.sub_type_name, p.low, p.mid, p.high, p.market, "
+        "p.direct_low, p.observed_on FROM price_point p JOIN ("
+        "SELECT tcgplayer_product_id, sub_type_name, MAX(observed_on) AS latest "
+        "FROM price_point WHERE tcgplayer_product_id IN :product_ids "
+        "GROUP BY tcgplayer_product_id, sub_type_name) l "
+        "ON p.tcgplayer_product_id = l.tcgplayer_product_id "
+        "AND p.sub_type_name = l.sub_type_name AND p.observed_on = l.latest"
     ).bindparams(bindparam("product_ids", expanding=True))
     rows = db.execute(stmt, {"product_ids": product_ids}).mappings().all()
     return {

@@ -13,7 +13,8 @@ and off-goal cards that can be resold. The optimizer works in **net cost**.
 ## Definitions
 
 - *G* — the goal, a set of `(card_variant, required_qty)` rows.
-- *O* — current holdings.
+- *O* — current holdings, counting only copies in the goal's `target_condition` or better. The
+  default, DMG, counts every copy.
 - *N = G \ O* — the need list.
 - `p_single(v)` — acquisition price of variant *v*. Default `market`; user can blend toward `low`.
 - `p_resale(v)` — what the user would net reselling *v*. See "Liquidation model".
@@ -52,10 +53,13 @@ This approximates TCGplayer's Mass Entry optimizer, which consolidates a want li
 fewest sellers. It is deliberately crude — expose `cards_per_order` and `shipping_per_order` in the
 UI and note in the docs that a 200-card want list realistically lands 10–20 orders.
 
-A second refinement worth building in Phase 2b: cards below a `bulk_threshold` (default $0.35) are
-effectively unobtainable individually at a sane per-card cost, because shipping dominates. Offer a
-`bulk_lot_price` parameter — the user can buy the commons/uncommons as a bulk lot — and let the
-optimizer route cheap cards there.
+Cards at or under `bulk_threshold` (default $0.35) cost more to ship than to buy. With a
+`bulk_lot_price` set, each trial also prices "buy one lot holding every cheap card still needed,
+and the rest one by one", and takes whichever is cheaper. It is off by default.
+
+Needed cards that no pack of the profile can hold (promos, energy) are always bought as singles.
+They are in every strategy's cost, so the singles-only total equals the goal page's total, and the
+result reports how much of it they are.
 
 ### Liquidation model
 
@@ -164,7 +168,20 @@ The decision variable is a small vector of non-negative integers (how many of ea
   (±1 on each product). Do not reach for an MIP solver; the objective is a simulation output and is
   not linear.
 
-Cache aggressively: results depend on `(goal, owned, price date, profile version, params)` and on
+How each piece works (`sim/optimizer.py`):
+
+- **Common random numbers.** The nth unit of a product opens to the same cards in every strategy,
+  so two strategies are compared on the same luck. It also means "k + 1 boxes" is one more box
+  added to "k boxes" (`PullSampler`) rather than a fresh simulation.
+- **Sweep.** Each product is tried alone at 1, 2, 3 … units, stopping after several in a row that do
+  not help (at least 3 units, or about 12 packs for small products), up to 20 units or 144 packs.
+- **Dominated products.** All products in a search open the same kind of pack, so one that costs
+  more per pack than another cannot be part of the best answer. It is tried once, for comparison,
+  and not combined with others. This only applies when there are no box guarantees.
+- **Greedy.** Each round takes the best single change, one unit more or less of one product. It is
+  started from nothing and again from the best single product.
+
+Cache aggressively: results depend on `(goal, owned, price date, profile version, engine version, params)` and on
 the sealed products' pack counts and prices. Hash all of it and memoise -- in practice, the arrays
 handed to the simulator, so nothing it reads can change without changing the key.
 
@@ -177,8 +194,13 @@ a free pack wins every search.
 |---|---|
 | `min_expected_cost` | argmin `E[NetCost]` |
 | `min_p90_cost` | argmin `P90[NetCost]` — the risk-averse choice, and usually more decision-relevant |
-| `max_completion_under_budget` | argmax `E[completion %]` s.t. `P(cost ≤ budget) ≥ 0.9` |
-| `min_cost_for_target_completion` | argmin cost s.t. `P(completion ≥ target) ≥ confidence` |
+| `max_completion_under_budget` | argmax `P(NetCost ≤ budget)`, ties broken by `E[NetCost]` |
+| `min_cost_for_target_completion` | argmin `E[NetCost]` s.t. `P(completion from packs ≥ target) ≥ confidence` |
+
+Every strategy ends with the goal complete, because whatever is not pulled is bought. That is why
+the budget objective is about the chance that finishing fits the budget, and the target objective
+is about how much comes out of packs: "I want to pull at least 80% of this set myself, how do I do
+that for the least?" If no strategy reaches the target, the closest ones rank first.
 
 Always show the singles-only baseline alongside the winner, with the delta. If singles win —
 which they usually will — say so plainly and show by how much.

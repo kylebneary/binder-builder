@@ -44,8 +44,8 @@ from app.services.csv_import import apply_import, dry_run_import, parse_csv
 from app.services.goals import GoalEditError
 from app.services.inserts import InsertError, list_inserts, save_insert
 from app.services.michi import apply_michi_layout, extract_colors
-from app.services.simulation_runs import run_search_and_cache
-from app.sim.optimizer import Objective
+from app.services.simulation_runs import run_search_and_cache, sim_result_from_dict
+from app.sim.optimizer import Objective, Target, p_cost_within
 from app.sim.types import CostParams
 
 app = typer.Typer(help="binder-builder")
@@ -674,6 +674,17 @@ def sim_run(
     trials: int = 20_000,
     objective: str = "min_expected_cost",
     seed: int = 0,
+    budget: float | None = typer.Option(
+        None, "--budget", help="Dollars, for max_completion_under_budget."
+    ),
+    target_completion: float = typer.Option(
+        0.8, "--target", help="Share of the needed cards to get from packs, 0 to 1."
+    ),
+    confidence: float = typer.Option(0.9, "--confidence", help="How surely, 0 to 1."),
+    bulk_lot_price: float | None = typer.Option(
+        None, "--bulk-lot", help="Price of a lot holding all the cheap cards you still need."
+    ),
+    show: int = typer.Option(10, "--show", help="How many strategies to list."),
 ) -> None:
     """Optimize a completion goal and print the ranked strategies."""
     try:
@@ -689,7 +700,12 @@ def sim_run(
     try:
         try:
             result = run_search_and_cache(
-                db, goal_id, parsed_objective, CostParams(), n_trials=trials, seed=seed
+                db,
+                goal_id,
+                Target(parsed_objective, budget, target_completion, confidence),
+                CostParams(bulk_lot_price=bulk_lot_price),
+                n_trials=trials,
+                seed=seed,
             )
         except ValueError as exc:
             console.print(f"[red]{exc}[/red]")
@@ -699,6 +715,7 @@ def sim_run(
             p.id: p.name
             for p in db.execute(select(SealedProduct)).scalars().all()
         }
+        rows = [(run.strategy_json, run.results_json) for run in result.runs]
     finally:
         db.close()
 
@@ -707,33 +724,35 @@ def sim_run(
         for u in result.unsimulatable:
             console.print(f"  {u['name']} -- {u['reason']}")
 
-    baseline = next((r for r in result.runs if not r.strategy_json), None)
-    baseline_mean = baseline.results_json["mean"] if baseline else None
+    baseline_mean = next(r["mean"] for units, r in rows if not units)
 
-    console.print(f"Goal {goal_id} -- objective: {parsed_objective.value}")
-    for run in result.runs:
-        if run.strategy_json:
-            label = ", ".join(
-                f"{qty}x {product_names.get(int(pid), pid)}"
-                for pid, qty in run.strategy_json.items()
-            )
-        else:
-            label = "singles only"
-        r = run.results_json
-        delta = (
-            f" ({r['mean'] - baseline_mean:+.2f} vs. singles)"
-            if baseline_mean is not None and run.strategy_json
-            else ""
+    console.print(
+        f"Goal {goal_id} -- objective: {parsed_objective.value} "
+        f"({result.n_evaluated} strategies compared)"
+    )
+    for i, (units, r) in enumerate(rows):
+        if i >= show and units:
+            continue
+        label = ", ".join(
+            f"{qty}x {product_names.get(int(pid), pid)}" for pid, qty in units.items()
         )
-        console.print(
-            f"  {label}: mean ${r['mean']:.2f}, p90 ${r['p90']:.2f}{delta}"
-        )
+        line = f"  {label or 'singles only'}: mean ${r['mean']:.2f}, p90 ${r['p90']:.2f}"
+        if budget is not None:
+            chance = p_cost_within(sim_result_from_dict(r), budget)
+            line += f", {chance:.0%} chance within ${budget:.2f}"
+        if units:
+            line += f" ({r['mean'] - baseline_mean:+.2f} vs. singles)"
+        console.print(line, highlight=False)
 
     if result.uncovered_needed_price_sum:
         console.print(
-            f"[yellow]${result.uncovered_needed_price_sum} of needed cards are outside this "
-            "profile's rarity coverage and not reflected above -- add it by hand to any total "
-            "you use.[/yellow]"
+            f"[yellow]${result.uncovered_needed_price_sum:.2f} of every total above is cards "
+            "that packs cannot contain under this pull-rate profile.[/yellow]"
+        )
+    if result.unpriced_needed_count:
+        console.print(
+            f"[yellow]{result.unpriced_needed_count} needed cards have no price and are not in "
+            "any total.[/yellow]"
         )
 
 

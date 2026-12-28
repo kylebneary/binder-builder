@@ -110,7 +110,7 @@ export default function GoalDetailPage() {
     <Page width="narrow">
       <PageHeader
         title={goal.name}
-        subtitle={`${TYPE_LABEL[goal.goal_type] ?? goal.goal_type} · ${goal.items.length} cards · target condition ${goal.target_condition}`}
+        subtitle={`${TYPE_LABEL[goal.goal_type] ?? goal.goal_type} · ${goal.items.length} cards · ${goal.target_condition === "DMG" ? "any condition counts" : `${goal.target_condition} or better counts`}`}
         back={{ to: "/goals", label: "Goals" }}
       >
         {goal.set_id !== null ? (

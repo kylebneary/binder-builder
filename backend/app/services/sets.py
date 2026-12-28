@@ -10,9 +10,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.ingest.printing_tags import printing_label
-from app.models import Card, CardVariant, CollectionItem, SealedProduct, Set
+from app.models import Card, CardVariant, PullRateProfile, SealedProduct, Set
+from app.services.ownership import owned_quantities
 from app.services.prices import get_current_prices
-from app.services.simulate import resolve_pull_rate_profile
 
 
 @dataclass(slots=True)
@@ -116,17 +116,7 @@ def get_set_detail(db: Session, ptcg_set_id: str, collection_id: int) -> SetDeta
     product_ids = sorted({v.tcgplayer_product_id for v in all_variants if v.tcgplayer_product_id})
     prices = get_current_prices(db, product_ids)
 
-    variant_ids = [v.id for v in all_variants]
-    owned_by_variant: dict[int, int] = {}
-    if variant_ids:
-        rows = db.execute(
-            select(CollectionItem.card_variant_id, CollectionItem.quantity).where(
-                CollectionItem.collection_id == collection_id,
-                CollectionItem.card_variant_id.in_(variant_ids),
-            )
-        ).all()
-        for card_variant_id, qty in rows:
-            owned_by_variant[card_variant_id] = owned_by_variant.get(card_variant_id, 0) + qty
+    owned_by_variant = owned_quantities(db, collection_id, [v.id for v in all_variants])
 
     cards = sorted(set_row.cards, key=lambda c: (c.number_sort, c.number))
     card_views = []
@@ -193,11 +183,18 @@ def list_sealed_products(db: Session, ptcg_set_id: str) -> list[SealedProductVie
         select(SealedProduct).where(SealedProduct.set_id == set_row.id).order_by(SealedProduct.name)
     ).scalars().all()
     prices = get_current_prices(db, [p.tcgplayer_product_id for p in products])
+    set_has_profile = db.execute(
+        select(PullRateProfile.id).where(
+            PullRateProfile.set_id == set_row.id, PullRateProfile.is_default.is_(True)
+        )
+    ).first() is not None
 
     views = []
     for p in products:
         current = prices.get((p.tcgplayer_product_id, "Normal"))
-        has_profile = bool(p.packs_per_unit) and resolve_pull_rate_profile(db, p) is not None
+        has_profile = bool(p.packs_per_unit) and (
+            p.pack_config_id is not None or set_has_profile
+        )
         views.append(
             SealedProductView(
                 id=p.id,

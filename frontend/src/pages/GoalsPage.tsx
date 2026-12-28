@@ -41,6 +41,13 @@ const TEMPLATES: { value: Template; label: string; hint: string }[] = [
   { value: "type", label: "An energy type", hint: "Every Fire card, every Psychic card..." },
 ];
 
+/** The worst condition that counts as owned. DMG is the worst there is, so it counts them all. */
+const CONDITIONS = [
+  { value: "DMG", label: "any condition" },
+  { value: "LP", label: "LP or better" },
+  { value: "NM", label: "NM only" },
+];
+
 const GOAL_TYPE_LABEL: Record<string, string> = {
   set: "SET",
   master_set: "MASTER SET",
@@ -61,6 +68,7 @@ export default function GoalsPage() {
   const [setId, setSetId] = useState<number | "">("");
   const [pick, setPick] = useState("");
   const [allPrintings, setAllPrintings] = useState(false);
+  const [condition, setCondition] = useState("DMG");
 
   const species = facets?.species ?? [];
   const pokemon = species.find((s) => s.name.toLowerCase() === pick.trim().toLowerCase());
@@ -120,9 +128,10 @@ export default function GoalsPage() {
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!ready) return;
-    createGoal.mutate(ready, {
-      onSuccess: (goal) => navigate(`/goals/${goal.id}`),
-    });
+    createGoal.mutate(
+      { ...ready, target_condition: condition },
+      { onSuccess: (goal) => navigate(`/goals/${goal.id}`) },
+    );
   }
 
   /** The same filter, opened in the card search to look before committing. */
@@ -252,6 +261,8 @@ export default function GoalsPage() {
                 ]}
               />
             )}
+            <span className="text-[11.5px] text-ink-3">Count copies in</span>
+            <Segmented value={condition} onChange={setCondition} options={CONDITIONS} />
             <div className="flex-1" />
             {preview && (
               <Link to={preview} className="text-[12.5px] font-medium text-ink-3 hover:text-ink">
@@ -293,7 +304,9 @@ export default function GoalsPage() {
               <div className="flex min-w-0 flex-col gap-0.5">
                 <span className="truncate text-[13.5px] font-semibold text-ink">{g.name}</span>
                 <span className="text-[11.5px] text-ink-3">
-                  Target condition {g.target_condition}
+                  Counts copies in{" "}
+                  {CONDITIONS.find((c) => c.value === g.target_condition)?.label ??
+                    `${g.target_condition} or better`}
                 </span>
               </div>
               <Tag tone="accent">{GOAL_TYPE_LABEL[g.goal_type] ?? g.goal_type.toUpperCase()}</Tag>

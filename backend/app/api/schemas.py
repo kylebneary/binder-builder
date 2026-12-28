@@ -1,10 +1,14 @@
 """Pydantic request/response models. Routers only -- services stay Pydantic-free so they're
 reusable from the CLI (see docs/01-architecture.md)."""
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from app.sim.optimizer import Objective
+from app.sim.types import CostParams
 
 
 class VariantOut(BaseModel):
@@ -218,7 +222,8 @@ class GoalIn(BaseModel):
     goal_type: str
     set_id: int | None = None
     filter_json: dict | None = None
-    target_condition: str = "NM"
+    # The worst condition that counts as owned. DMG counts every copy.
+    target_condition: str = "DMG"
     # Custom goals: the hand-picked starting list, plus optionally every card a search matches
     # (a frozen snapshot). Filter goals: `query` is stored as the live filter instead of
     # `filter_json`, so the UI never has to know the stored key names.
@@ -295,19 +300,33 @@ class GoalDetailOut(BaseModel):
     unpriced_count: int
 
 
-class SimulateIn(BaseModel):
-    objective: str = "min_expected_cost"
-    n_trials: int = 20_000
-    seed: int = 0
+class CostParamsIn(BaseModel):
+    """Cost assumptions to override. Unset fields keep `CostParams`' own defaults."""
+
+    shipping_per_order: float | None = Field(None, ge=0)
+    cards_per_order: int | None = Field(None, ge=1)
+    sealed_shipping: float | None = Field(None, ge=0)
+    sales_tax_rate: float | None = Field(None, ge=0, le=1)
+    liquidation_rate: float | None = Field(None, ge=0, le=1)
+    resale_floor: float | None = Field(None, ge=0)
+    bulk_threshold: float | None = Field(None, ge=0)
+    bulk_lot_price: float | None = Field(None, ge=0)
+
+    def cost_params(self) -> CostParams:
+        given = self.model_dump(include=set(CostParamsIn.model_fields), exclude_none=True)
+        return replace(CostParams(), **given)
+
+
+class SimulateIn(CostParamsIn):
+    objective: Objective = Objective.MIN_EXPECTED_COST
+    # max_completion_under_budget needs a budget; min_cost_for_target_completion reads the other
+    # two: "at least this share of the needed cards from packs, this surely".
+    budget: float | None = Field(None, gt=0)
+    target_completion: float = Field(0.8, gt=0, le=1)
+    confidence: float = Field(0.9, gt=0, lt=1)
+    n_trials: int = Field(20_000, ge=1, le=200_000)
+    seed: int = Field(0, ge=0)
     sealed_product_ids: list[int] | None = None
-    # CostParams overrides -- unset fields fall back to CostParams' own defaults.
-    shipping_per_order: float | None = None
-    cards_per_order: int | None = None
-    sealed_shipping: float | None = None
-    sales_tax_rate: float | None = None
-    liquidation_rate: float | None = None
-    resale_floor: float | None = None
-    bulk_threshold: float | None = None
 
 
 class StrategyOut(BaseModel):
@@ -343,6 +362,8 @@ class RankedStrategyOut(BaseModel):
     simulation_run_id: int
     strategy: StrategyOut
     result: SimResultOut
+    # The chance that finishing the goal costs no more than the requested budget.
+    p_within_budget: float | None = None
 
 
 class UnsimulatableProductOut(BaseModel):
@@ -357,19 +378,14 @@ class SimulateResponseOut(BaseModel):
     ranked: list[RankedStrategyOut]
     unsimulatable: list[UnsimulatableProductOut]
     uncovered_needed_price_sum: Decimal
+    unpriced_needed_count: int
+    n_evaluated: int
 
 
-class SensitivityIn(BaseModel):
+class SensitivityIn(CostParamsIn):
     sealed_product_ids: dict[int, int] = {}  # sealed_product_id -> qty; empty == singles only
-    n_trials: int = 20_000
-    seed: int = 0
-    shipping_per_order: float | None = None
-    cards_per_order: int | None = None
-    sealed_shipping: float | None = None
-    sales_tax_rate: float | None = None
-    liquidation_rate: float | None = None
-    resale_floor: float | None = None
-    bulk_threshold: float | None = None
+    n_trials: int = Field(20_000, ge=1, le=200_000)
+    seed: int = Field(0, ge=0)
 
 
 class SensitivityFactorOut(BaseModel):

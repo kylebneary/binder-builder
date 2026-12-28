@@ -100,7 +100,8 @@ class Goal(Base, TimestampMixin):
     goal_type: Mapped[GoalType] = mapped_column(String(16))
     set_id: Mapped[int | None] = mapped_column(ForeignKey("set.id", ondelete="CASCADE"))
     filter_json: Mapped[dict | None] = mapped_column(JSON)
-    target_condition: Mapped[Condition] = mapped_column(String(8), default=Condition.NM)
+    # The worst condition that counts as owned; DMG counts every copy.
+    target_condition: Mapped[Condition] = mapped_column(String(8), default=Condition.DMG)
 
 
 class GoalItem(Base):
