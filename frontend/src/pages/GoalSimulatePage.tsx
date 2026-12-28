@@ -174,6 +174,9 @@ export default function GoalSimulatePage() {
   const response = runSimulation.data;
   const baseline = response?.ranked.find((r) => Object.keys(r.strategy.units).length === 0);
   const best = response?.ranked[0];
+  // Singles cost what they cost, so the charts are about the best strategy that opens something:
+  // how much luck is in it, and how wrong an estimate must be before it changes the answer.
+  const sealed = response?.ranked.find((r) => Object.keys(r.strategy.units).length > 0);
   const products = sealedProducts ?? [];
   const showsBudget = response?.ranked.some((r) => r.p_within_budget !== null) ?? false;
 
@@ -354,7 +357,7 @@ export default function GoalSimulatePage() {
               title={OBJECTIVES.find((o) => o.value === response.objective)?.answer ?? "Best path"}
               best={best}
               baseline={baseline}
-              runnerUp={response.ranked.find((r) => Object.keys(r.strategy.units).length > 0)}
+              runnerUp={sealed}
               products={products}
               nTrials={best.result.n_trials}
             />
@@ -414,24 +417,24 @@ export default function GoalSimulatePage() {
             </Table>
           </div>
 
-          {best && (
+          {sealed && (
             <Panel className="p-4">
               <SectionLabel className="mb-4">
-                Cost distribution · {strategyLabel(best.strategy, products)}
+                Cost distribution · {strategyLabel(sealed.strategy, products)}
               </SectionLabel>
-              <CostHistogram result={best.result} />
+              <CostHistogram result={sealed.result} />
             </Panel>
           )}
 
-          {best && (
+          {sealed && (
             <Panel className="p-4">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <SectionLabel>
-                  Sensitivity · {strategyLabel(best.strategy, products)} vs. singles
+                  Sensitivity · {strategyLabel(sealed.strategy, products)} vs. singles
                 </SectionLabel>
                 <Button
                   variant="secondary"
-                  onClick={() => checkSensitivity(best)}
+                  onClick={() => checkSensitivity(sealed)}
                   disabled={runSensitivity.isPending}
                   className="px-3 py-1.5 text-[12px]"
                 >
@@ -647,7 +650,7 @@ function CostHistogram({ result }: { result: RankedStrategyOut["result"] }) {
             tick={{ fontSize: 11, fill: c.axis }}
             stroke={c.grid}
             tickLine={false}
-            width={36}
+            width={48}
           />
           <Tooltip
             formatter={(v: number) => [`${v} trials`, "Count"]}
