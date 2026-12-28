@@ -247,3 +247,22 @@ def test_grade_makes_a_card_graded(db):
         (True, "10", "PSA", "gift"),
         (False, None, None, None),
     ]
+
+
+def test_a_plain_number_finds_a_prefixed_card(db):
+    """Spreadsheets drop the letters in "TG11"; empty slots are not problems to report."""
+    set_row = Set(ptcg_set_id="swsh12tg", name="Silver Tempest Trainer Gallery")
+    db.add(set_row)
+    db.flush()
+    card = Card(
+        ptcg_card_id="swsh12tg-TG11", set_id=set_row.id, number="TG11", number_sort=11, name="A"
+    )
+    db.add(card)
+    db.flush()
+    db.add(CardVariant(card_id=card.id, variant=Variant.HOLOFOIL, is_canonical=True))
+    db.commit()
+    _, rows = parse_csv(
+        "Set,Number\nSilver Tempest (Trainer Gallery),11\n"
+        "Silver Tempest (Trainer Gallery),12\n,\n"
+    )
+    assert [r.status for r in dry_run_import(db, rows)] == ["matched", "no_card", "empty"]

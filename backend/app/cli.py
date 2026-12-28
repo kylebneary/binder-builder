@@ -382,9 +382,12 @@ def import_csv(
         db.close()
 
     matched = [r for r in results if r.status == "matched"]
-    problems = [r for r in results if r.status != "matched"]
+    n_empty = sum(1 for r in results if r.status == "empty")
+    problems = [r for r in results if r.status not in ("matched", "empty")]
     verb = "written" if apply else "would be written (dry run -- pass --apply to write)"
-    console.print(f"{len(matched)} / {len(results)} rows matched, {verb}")
+    console.print(f"{len(matched)} / {len(results) - n_empty} rows matched, {verb}")
+    if n_empty:
+        console.print(f"{n_empty} rows name no card (empty slots)")
     for r in problems:
         console.print(f"[yellow]line {r.line_number}: {r.status} -- {r.detail}[/yellow]")
 

@@ -76,6 +76,9 @@ SET_NAME_ALIASES: dict[str, str] = {
     "silver tempest (trainer gallery)": "silver tempest trainer gallery",
     "crown zenith (galarian gallery)": "crown zenith galarian gallery",
     "celebrations classic collection": "celebrations: classic collection",
+    "swsh promos": "swsh black star promos",
+    "scarlet & violet energy": "scarlet & violet energies",
+    **{f"mcdonald's ({year})": f"mcdonald's collection {year}" for year in range(2011, 2030)},
 }
 
 PRINTING_ALIASES: dict[str, Variant] = {
@@ -274,7 +277,7 @@ def parse_csv(content: str) -> tuple[dict[str, str], list[ParsedRow]]:
 @dataclass(slots=True)
 class ImportRowResult:
     line_number: int
-    # "matched", or why not: "no_set", "ambiguous_set", "no_card", "no_variant", "duplicate_slot"
+    # "matched", or why not: "empty", "no_set", "ambiguous_set", "no_card", "no_variant", "duplicate_slot"
     status: str
     detail: str
     card_variant_id: int | None = None
@@ -293,6 +296,7 @@ class _Catalogue:
                 self.by_code.setdefault(set_row.ptcgo_code, []).append(set_row)
             self.by_name.setdefault(set_row.name.strip().lower(), []).append(set_row)
         self._cards: dict[int, dict[str, list[Card]]] = {}
+        self._cards_by_digits: dict[int, dict[int, list[Card]]] = {}
 
     def sets_matching(self, row: ParsedRow) -> list[Set]:
         """One set for a match, several if the name is ambiguous, none if nothing matches."""
@@ -307,12 +311,19 @@ class _Catalogue:
     def cards_numbered(self, set_id: int, number: str) -> list[Card]:
         if set_id not in self._cards:
             by_number: dict[str, list[Card]] = {}
+            by_digits: dict[int, list[Card]] = {}
             for card in self.db.execute(
                 select(Card).where(Card.set_id == set_id).options(selectinload(Card.variants))
             ).scalars():
                 by_number.setdefault(normalize_number(card.number), []).append(card)
+                by_digits.setdefault(card.number_sort, []).append(card)
             self._cards[set_id] = by_number
-        return self._cards[set_id].get(normalize_number(number), [])
+            self._cards_by_digits[set_id] = by_digits
+        exact = self._cards[set_id].get(normalize_number(number), [])
+        if exact or not number.strip().isdigit():
+            return exact
+        # Trainer Gallery and promo sets print "TG11" or "SWSH010"; spreadsheets often say 11.
+        return self._cards_by_digits[set_id].get(int(number), [])
 
 
 def _find_printing(card: Card, printing: str) -> CardVariant | None:
@@ -336,6 +347,8 @@ def _match_row(row: ParsedRow, catalogue: _Catalogue) -> ImportRowResult:
     def problem(status: str, detail: str) -> ImportRowResult:
         return ImportRowResult(row.line_number, status, detail)
 
+    if not any((_text(row.set_name), _text(row.set_code), _text(row.number), _text(row.name))):
+        return problem("empty", "no card on this line")
     sets = catalogue.sets_matching(row)
     if not sets:
         return problem("no_set", f"no Set matches {row.set_name!r}")
