@@ -15,26 +15,18 @@ from datetime import date
 from decimal import Decimal
 from typing import Any, Literal
 
-from sqlalchemy import Integer, Numeric, Select, String, cast, column, func, or_, select, table
+from sqlalchemy import Select, String, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.ingest.printing_tags import printing_label
-from app.models import Card, CardVariant, CollectionItem, GoalItem, Set
+from app.models import Card, CardVariant, CollectionItem, GoalItem, PricePoint, Set
+from app.services.ownership import owned_quantities
 from app.services.prices import get_current_prices
 from app.services.sets import VariantView
 
 OwnedFilter = Literal["owned", "missing"]
 VariantScope = Literal["canonical", "all"]
 SortKey = Literal["newest", "oldest", "name", "price"]
-
-# The `current_price` view, declared for use inside ORM-built queries. `market` is typed so
-# Decimal bounds bind correctly -- SQLite's driver rejects a raw Decimal parameter.
-_current_price = table(
-    "current_price",
-    column("tcgplayer_product_id", Integer),
-    column("sub_type_name", String),
-    column("market", Numeric(10, 2)),
-)
 
 # Older filter goals were written with singular keys before the search builder existed. Read
 # them, never write them.
@@ -171,18 +163,20 @@ def _variant_stmt(
     columns: list[Any] = [CardVariant.id.label("variant_id"), Card.id.label("card_id")]
     price = None
     if with_price:
-        # Aggregated first: the view can hold one row per source for the same day, and a plain
-        # join would then duplicate variants.
+        # The newest price, looked up per printing. Joining the `current_price` view instead finds
+        # the latest date of every product first, which slows down with every day of history.
         price = (
-            select(
-                _current_price.c.tcgplayer_product_id,
-                _current_price.c.sub_type_name,
-                func.max(_current_price.c.market).label("market"),
+            select(PricePoint.market)
+            .where(
+                PricePoint.tcgplayer_product_id == CardVariant.tcgplayer_product_id,
+                PricePoint.sub_type_name == CardVariant.tcgplayer_sub_type_name,
             )
-            .group_by(_current_price.c.tcgplayer_product_id, _current_price.c.sub_type_name)
-            .subquery()
+            .order_by(PricePoint.observed_on.desc(), PricePoint.market.desc().nulls_last())
+            .limit(1)
+            .correlate(CardVariant)
+            .scalar_subquery()
         )
-        columns.append(price.c.market.label("market"))
+        columns.append(price.label("market"))
 
     stmt = (
         select(*columns)
@@ -191,15 +185,10 @@ def _variant_stmt(
         .join(Set, Card.set_id == Set.id)
     )
     if price is not None:
-        stmt = stmt.outerjoin(
-            price,
-            (price.c.tcgplayer_product_id == CardVariant.tcgplayer_product_id)
-            & (price.c.sub_type_name == CardVariant.tcgplayer_sub_type_name),
-        )
         if query.min_price is not None:
-            stmt = stmt.where(price.c.market >= query.min_price)
+            stmt = stmt.where(price >= query.min_price)
         if query.max_price is not None:
-            stmt = stmt.where(price.c.market <= query.max_price)
+            stmt = stmt.where(price <= query.max_price)
 
     stmt = _apply_card_filters(stmt, query)
 
@@ -384,15 +373,7 @@ def _load_cards(
 
     product_ids = sorted({v.tcgplayer_product_id for v, _, _ in rows if v.tcgplayer_product_id})
     prices = get_current_prices(db, product_ids)
-    owned_by_variant: dict[int, int] = defaultdict(int)
-    held = db.execute(
-        select(CollectionItem.card_variant_id, CollectionItem.quantity).where(
-            CollectionItem.collection_id == collection_id,
-            CollectionItem.card_variant_id.in_([v.id for v, _, _ in rows]),
-        )
-    ).all()
-    for variant_id, qty in held:
-        owned_by_variant[variant_id] += qty
+    owned_by_variant = owned_quantities(db, collection_id, [v.id for v, _, _ in rows])
 
     by_card: dict[int, CardSearchItem] = {}
     for variant, card, set_row in rows:

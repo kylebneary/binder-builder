@@ -130,6 +130,21 @@ def test_collection_crud_and_portfolio_roundtrip(client):
     assert client.get("/api/v1/collection/items").json() == []
 
 
+def test_set_owned_quantity(client):
+    variant_id = client.get("/api/v1/sets/sv8").json()["cards"][0]["variants"][0]["id"]
+    url = f"/api/v1/collection/variants/{variant_id}/quantity"
+    assert client.put(url, json={"quantity": 2}).json() == {"quantity": 2}
+    slot = {"card_variant_id": variant_id, "storage_location": "Binder 1/1/1"}
+    client.put("/api/v1/collection/items", json=slot)
+
+    refused = client.put(url, json={"quantity": 0})
+    assert refused.status_code == 409
+    assert "storage slot" in refused.json()["detail"]
+    assert client.put(url, json={"quantity": -1}).status_code == 422
+    missing = client.put("/api/v1/collection/variants/999999/quantity", json={"quantity": 1})
+    assert missing.status_code == 404
+
+
 def test_delete_missing_item_404(client):
     r = client.delete("/api/v1/collection/items/999999")
     assert r.status_code == 404

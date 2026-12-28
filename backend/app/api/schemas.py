@@ -76,7 +76,7 @@ class SealedProductOut(BaseModel):
 
 class CollectionItemIn(BaseModel):
     card_variant_id: int
-    quantity: int = 1
+    quantity: int = Field(1, ge=0)
     condition: str = "NM"
     language: str = "EN"
     is_graded: bool = False
@@ -86,6 +86,12 @@ class CollectionItemIn(BaseModel):
     acquired_on: date | None = None
     storage_location: str | None = None
     notes: str | None = None
+
+
+class OwnedQuantity(BaseModel):
+    """How many copies of one printing the collection holds, over every condition and slot."""
+
+    quantity: int = Field(ge=0)
 
 
 class CollectionItemOut(BaseModel):

@@ -8,9 +8,11 @@ from app.api.schemas import (
     CollectionItemIn,
     CollectionItemOut,
     HoldingOut,
+    OwnedQuantity,
     PortfolioSummaryOut,
     PortfolioValuePointOut,
 )
+from app.models import CardVariant
 from app.services import collection as collection_service
 from app.services import portfolio as portfolio_service
 from app.services.portfolio import HoldingGroupKey
@@ -45,6 +47,23 @@ def upsert_item(body: CollectionItemIn, db: Session = Depends(get_db)) -> Collec
     )
     item = collection_service.upsert_collection_item(db, collection.id, data)
     return CollectionItemOut.model_validate(item)
+
+
+@router.put("/variants/{card_variant_id}/quantity", response_model=OwnedQuantity)
+def set_owned_quantity(
+    card_variant_id: int, body: OwnedQuantity, db: Session = Depends(get_db)
+) -> OwnedQuantity:
+    """Set how many copies of a printing are owned in total, keeping what is known about them."""
+    if db.get(CardVariant, card_variant_id) is None:
+        raise HTTPException(status_code=404, detail=f"Printing {card_variant_id} not found")
+    collection = collection_service.get_or_create_default_collection(db)
+    try:
+        total = collection_service.set_owned_quantity(
+            db, collection.id, card_variant_id, body.quantity
+        )
+    except collection_service.QuantityError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return OwnedQuantity(quantity=total)
 
 
 @router.delete("/items/{item_id}", status_code=204)

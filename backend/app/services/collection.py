@@ -111,6 +111,55 @@ def upsert_collection_item(
     return row
 
 
+class QuantityError(ValueError):
+    """The asked-for count cannot be reached without removing a card recorded one by one."""
+
+
+def set_owned_quantity(
+    db: Session, collection_id: int, card_variant_id: int, quantity: int
+) -> int:
+    """Make the collection hold `quantity` copies of a printing in total, and return that count.
+
+    This is what bulk entry means by typing "3": three copies all told, however they are recorded.
+    Copies added go on the plain near-mint row. Copies removed come off rows that are only a
+    count, and what those rows say about price and notes is left alone. A graded card or one in a
+    named slot is a specific physical card, so this refuses rather than pick one to drop.
+    """
+    rows = list(
+        db.execute(
+            select(CollectionItem).where(
+                CollectionItem.collection_id == collection_id,
+                CollectionItem.card_variant_id == card_variant_id,
+            )
+        ).scalars()
+    )
+    plain_identity = holding_identity(CollectionItemData(card_variant_id=card_variant_id))
+    plain = next((r for r in rows if holding_identity(r) == plain_identity), None)
+    change = quantity - sum(r.quantity for r in rows)
+
+    if change > 0:
+        if plain is None:
+            plain = CollectionItem(
+                collection_id=collection_id, card_variant_id=card_variant_id, quantity=0
+            )
+            db.add(plain)
+        plain.quantity += change
+    elif change < 0:
+        counts = [r for r in rows if r.storage_location is None and not (r.is_graded or r.grade)]
+        fixed = quantity - change - sum(r.quantity for r in counts)
+        if quantity < fixed:
+            raise QuantityError(
+                f"{fixed} of these are recorded as graded or in a storage slot. "
+                "Remove those from the portfolio first."
+            )
+        for row in sorted(counts, key=lambda r: r is not plain):
+            taken = min(row.quantity, -change)
+            row.quantity -= taken
+            change += taken
+    db.commit()
+    return quantity
+
+
 def delete_collection_item(db: Session, collection_id: int, item_id: int) -> bool:
     row = db.execute(
         select(CollectionItem).where(

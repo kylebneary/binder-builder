@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
-import { useSetDetail } from "../lib/queries";
-import type { CardOut, CollectionItemIn, CollectionItemOut } from "../lib/types";
-import { ErrorState, LoadingState } from "../components/ui";
+import { refreshOwned, useSetDetail } from "../lib/queries";
+import type { CardOut } from "../lib/types";
+import { variantLabel } from "../lib/variants";
+import { Callout, ErrorState, LoadingState } from "../components/ui";
 
 /**
  * Fast bulk entry (PRD T4 / roadmap 1.10): walk a set in number order, digit keys 0-9 set the
@@ -13,8 +14,7 @@ import { ErrorState, LoadingState } from "../components/ui";
  *
  * Speed is the entire point (CLAUDE.md: "if entering 200 cards takes more than five minutes, it
  * is not done"), so quantity edits update local state instantly and PUT in the background --
- * they do NOT wait for the server or refetch the set on every keystroke. The set/portfolio
- * queries are only invalidated once, on the way out.
+ * they do NOT wait for the server or refetch the set on every keystroke.
  */
 export default function BulkEntryPage() {
   const { ptcgSetId } = useParams<{ ptcgSetId: string }>();
@@ -24,18 +24,19 @@ export default function BulkEntryPage() {
 
   const [index, setIndex] = useState(0);
   const [activeKind, setActiveKind] = useState<"canonical" | "reverse">("canonical");
-  // variantId -> quantity, seeded from the fetched set and updated optimistically as we go.
-  const [quantities, setQuantities] = useState<Map<number, number>>(new Map());
+  // variantId -> quantity typed here. Kept apart from what the server says, so that a refetch in
+  // the middle of entry cannot put back an old number.
+  const [entered, setEntered] = useState<Map<number, number>>(new Map());
+  const [failed, setFailed] = useState<Map<number, string>>(new Map());
   const [flash, setFlash] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!set) return;
-    const initial = new Map<number, number>();
-    for (const card of set.cards) {
-      for (const v of card.variants) initial.set(v.id, v.owned_quantity);
+  const quantities = useMemo(() => {
+    const out = new Map<number, number>();
+    for (const c of set?.cards ?? []) {
+      for (const v of c.variants) out.set(v.id, entered.get(v.id) ?? v.owned_quantity);
     }
-    setQuantities(initial);
-  }, [set]);
+    return out;
+  }, [set, entered]);
 
   const cards = set?.cards ?? [];
   const card = cards[index];
@@ -50,14 +51,33 @@ export default function BulkEntryPage() {
   );
   const activeVariant = activeKind === "reverse" ? reverseVariant : canonicalVariant;
 
-  // Cheap fire-and-forget upsert -- no react-query mutation wrapper, deliberately no
-  // invalidation per keystroke (see the module docstring for why).
-  const save = useCallback((body: CollectionItemIn) => {
-    api<CollectionItemOut>("/collection/items", {
-      method: "PUT",
-      body: JSON.stringify(body),
-    }).catch((err) => console.error("Failed to save collection item", err));
+  // Saves run one after another in the background, so that correcting a number straight away
+  // cannot arrive before the number it corrects. A save that fails is shown, never dropped.
+  const saves = useRef<Promise<void>>(Promise.resolve());
+  const save = useCallback((variantId: number, quantity: number, label: string) => {
+    saves.current = saves.current
+      .then(() =>
+        api<{ quantity: number }>(`/collection/variants/${variantId}/quantity`, {
+          method: "PUT",
+          body: JSON.stringify({ quantity }),
+        }),
+      )
+      .then(
+        () => setFailed((prev) => without(prev, variantId)),
+        (err: Error) => {
+          setFailed((prev) => new Map(prev).set(variantId, `${label}: ${err.message}`));
+          setEntered((prev) => without(prev, variantId));
+        },
+      );
   }, []);
+
+  // Refresh what shows the collection once, on the way out by whatever route, after the last save.
+  useEffect(
+    () => () => {
+      void saves.current.then(() => refreshOwned(queryClient));
+    },
+    [queryClient],
+  );
 
   const goTo = useCallback(
     (next: number) => {
@@ -78,25 +98,20 @@ export default function BulkEntryPage() {
         setTimeout(() => setFlash(null), 900);
         return;
       }
-      setQuantities((prev) => {
-        const next = new Map(prev);
-        next.set(activeVariant.id, digit);
-        return next;
-      });
-      save({ card_variant_id: activeVariant.id, quantity: digit });
+      if (quantities.get(activeVariant.id) !== digit) {
+        setEntered((prev) => new Map(prev).set(activeVariant.id, digit));
+        save(activeVariant.id, digit, `#${card.number} ${card.name}`);
+      }
       goTo(index + 1);
     },
-    [activeVariant, activeKind, save, goTo, index],
+    [activeVariant, activeKind, quantities, card, save, goTo, index],
   );
 
-  const leaveAndSync = useCallback(() => {
-    if (ptcgSetId) void queryClient.invalidateQueries({ queryKey: ["sets", ptcgSetId] });
-    void queryClient.invalidateQueries({ queryKey: ["portfolio"] });
-    navigate(`/sets/${ptcgSetId}`);
-  }, [ptcgSetId, queryClient, navigate]);
+  const leave = useCallback(() => navigate(`/sets/${ptcgSetId}`), [navigate, ptcgSetId]);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
+      if (e.ctrlKey || e.metaKey || e.altKey) return; // Ctrl+R reloads, it is not a reverse holo
       if (e.key >= "0" && e.key <= "9") {
         e.preventDefault();
         setQuantity(Number(e.key));
@@ -120,13 +135,13 @@ export default function BulkEntryPage() {
           break;
         case "Escape":
           e.preventDefault();
-          leaveAndSync();
+          leave();
           break;
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [index, goTo, setQuantity, leaveAndSync]);
+  }, [index, goTo, setQuantity, leave]);
 
   if (isLoading) return <LoadingState />;
   if (error) return <ErrorState message={`Failed to load set: ${String(error)}`} />;
@@ -145,7 +160,7 @@ export default function BulkEntryPage() {
         {/* ------------------------------------------------------------- header */}
         <div className="flex items-center gap-4">
           <button
-            onClick={leaveAndSync}
+            onClick={leave}
             className="text-[12.5px] font-medium text-ink-3 transition-colors hover:text-ink"
           >
             &larr; Back to grid (Esc)
@@ -194,7 +209,11 @@ export default function BulkEntryPage() {
 
             <div className="flex flex-wrap gap-3">
               <VariantTile
-                label="Normal"
+                label={
+                  canonicalVariant
+                    ? variantLabel(canonicalVariant.variant, canonicalVariant.label)
+                    : "Normal"
+                }
                 active={activeKind === "canonical"}
                 quantity={canonicalQty}
                 onClick={() => setActiveKind("canonical")}
@@ -208,6 +227,9 @@ export default function BulkEntryPage() {
               />
             </div>
 
+            {failed.size > 0 && (
+              <Callout tone="danger">Not saved. {[...failed.values()].join(" ")}</Callout>
+            )}
             {flash && <p className="text-[12.5px] font-medium text-warn-text">{flash}</p>}
 
             <div className="flex flex-col gap-2.5">
@@ -227,7 +249,9 @@ export default function BulkEntryPage() {
                 <KeyButton onClick={() => goTo(index - 1)}>&larr; PREV</KeyButton>
                 <KeyButton onClick={() => goTo(index + 1)}>NEXT &rarr;</KeyButton>
                 <KeyButton
-                  onClick={() => setActiveKind((k) => (k === "canonical" ? "reverse" : "canonical"))}
+                  onClick={() =>
+                    setActiveKind((k) => (k === "canonical" ? "reverse" : "canonical"))
+                  }
                 >
                   R · TOGGLE REVERSE
                 </KeyButton>
@@ -288,9 +312,7 @@ function VariantTile({
           : "border border-line-strong bg-raised hover:border-line-card"
       }`}
     >
-      <span
-        className={`text-[11.5px] font-medium ${active ? "text-accent-text" : "text-ink-3"}`}
-      >
+      <span className={`text-[11.5px] font-medium ${active ? "text-accent-text" : "text-ink-3"}`}>
         {label}
       </span>
       <span className={`font-mono text-[22px] font-bold ${active ? "text-ink" : "text-ink-2"}`}>
@@ -358,4 +380,11 @@ function SetOrderStrip({
       })}
     </div>
   );
+}
+
+function without<K, V>(map: Map<K, V>, key: K): Map<K, V> {
+  if (!map.has(key)) return map;
+  const next = new Map(map);
+  next.delete(key);
+  return next;
 }
