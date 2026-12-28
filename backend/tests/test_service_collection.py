@@ -1,15 +1,19 @@
 from datetime import date
 from decimal import Decimal
 
+import pytest
 from app.models import Card, CardVariant, Set
 from app.models.enums import Variant
 from app.services.collection import (
     CollectionItemData,
+    QuantityError,
     delete_collection_item,
     get_or_create_default_collection,
     list_collection_items,
+    set_owned_quantity,
     upsert_collection_item,
 )
+from app.services.ownership import owned_quantities
 
 
 def _seed_variant(db) -> CardVariant:
@@ -101,3 +105,54 @@ def test_upsert_collection_item_records_acquisition_fields(db):
     assert item.acquired_on == date(2026, 1, 1)
     assert item.storage_location == "Binder 1"
     assert item.notes == "pulled from a pack"
+
+
+def _held(db, variant, collection, **kw):
+    data = CollectionItemData(card_variant_id=variant.id, **kw)
+    return upsert_collection_item(db, collection.id, data)
+
+
+def test_setting_a_total_counts_copies_already_in_slots(db):
+    """Typing 3 for a card with two copies in named slots means one more, not three more."""
+    collection = get_or_create_default_collection(db)
+    variant = _seed_variant(db)
+    _held(db, variant, collection, storage_location="Binder 1/1/1")
+    _held(db, variant, collection, storage_location="Binder 1/1/2")
+
+    set_owned_quantity(db, collection.id, variant.id, 3)
+
+    assert owned_quantities(db, collection.id)[variant.id] == 3
+    plain = [i for i in list_collection_items(db, collection.id) if i.storage_location is None]
+    assert [i.quantity for i in plain] == [1]
+
+
+def test_setting_a_total_keeps_what_was_paid_and_noted(db):
+    collection = get_or_create_default_collection(db)
+    variant = _seed_variant(db)
+    item = _held(
+        db, variant, collection, quantity=3, acquired_price=Decimal("5.00"), notes="card show"
+    )
+    set_owned_quantity(db, collection.id, variant.id, 2)
+    db.refresh(item)
+    assert (item.quantity, item.acquired_price, item.notes) == (2, Decimal("5.00"), "card show")
+
+
+def test_lowering_a_total_empties_the_plain_row_before_other_conditions(db):
+    collection = get_or_create_default_collection(db)
+    variant = _seed_variant(db)
+    played = _held(db, variant, collection, quantity=2, condition="LP")
+    plain = _held(db, variant, collection, quantity=1)
+    set_owned_quantity(db, collection.id, variant.id, 1)
+    assert (plain.quantity, played.quantity) == (0, 1)
+
+
+def test_lowering_a_total_never_drops_a_card_in_a_slot(db):
+    collection = get_or_create_default_collection(db)
+    variant = _seed_variant(db)
+    _held(db, variant, collection, storage_location="Binder 1/1/1")
+    plain = _held(db, variant, collection, quantity=2)
+    with pytest.raises(QuantityError, match="1 of these"):
+        set_owned_quantity(db, collection.id, variant.id, 0)
+    assert plain.quantity == 2
+    set_owned_quantity(db, collection.id, variant.id, 1)
+    assert plain.quantity == 0

@@ -50,6 +50,7 @@ price_point  (keyed by tcgplayer_product_id + sub_type_name; joined, not FK'd)
 | name, supertype, rarity, artist | text | |
 | subtypes, types, national_pokedex_numbers | JSON | |
 | image_small, image_large | text | |
+| evolves_from | str null | name of the card it evolves from; joins a line up for Michi clustering |
 | dominant_color_lab | JSON null | cached from art, used by Michi auto-layout |
 
 Index `(set_id, number_sort)`.
@@ -146,8 +147,9 @@ Unique `(tcgplayer_product_id, sub_type_name, observed_on, source)`. Index `(obs
 This is the fact table and will be by far the largest. Partition or prune on a retention policy
 (keep daily for 90 days, weekly beyond) once it gets big.
 
-Provide a view `current_price` selecting the latest `observed_on` per key — every read path should
-use it rather than re-deriving the max date.
+Provide a view `current_price` selecting the latest `observed_on` per key — for sorting and filtering inside
+a query. To read prices for known products use `services.prices.get_current_prices`, which looks up
+only those products instead of grouping the whole table.
 
 ### `collection` / `collection_item`
 `collection`: id, name, is_default.
@@ -193,7 +195,8 @@ id, collection_id, sealed_product_id, quantity, acquired_price, acquired_on, is_
 
 ### `goal` / `goal_item`
 `goal`: id, name, goal_type (`set`, `master_set`, `grand_master_set`, `filter`, `custom`), set_id null, filter_json,
-target_condition, created_at.
+target_condition, created_at. `target_condition` is the worst condition that counts as owned:
+`NM` ignores played copies, `DMG` (the default) counts every copy.
 
 `goal_item`: goal_id, card_variant_id, required_qty (default 1).
 

@@ -47,13 +47,23 @@ def _upsert_set(db: Session, dto: SetDTO) -> Set:
     return row
 
 
-def _upsert_card(db: Session, set_row: Set, dto: CardDTO) -> Card:
-    row = db.execute(
-        select(Card).where(Card.ptcg_card_id == dto.ptcg_card_id)
-    ).scalar_one_or_none()
-    if row is None:
-        row = Card(ptcg_card_id=dto.ptcg_card_id)
-        db.add(row)
+def _upsert_cards(db: Session, set_row: Set, cards: list[CardDTO]) -> None:
+    existing = {
+        row.ptcg_card_id: row
+        for row in db.execute(
+            select(Card).where(Card.ptcg_card_id.in_([dto.ptcg_card_id for dto in cards]))
+        ).scalars()
+    }
+    for dto in cards:
+        row = existing.get(dto.ptcg_card_id)
+        if row is None:
+            row = Card(ptcg_card_id=dto.ptcg_card_id)
+            db.add(row)
+            existing[dto.ptcg_card_id] = row
+        _copy_card(row, set_row, dto)
+
+
+def _copy_card(row: Card, set_row: Set, dto: CardDTO) -> None:
     row.set_id = set_row.id
     row.number = dto.number
     row.number_sort = derive_number_sort(dto.number)
@@ -64,9 +74,9 @@ def _upsert_card(db: Session, set_row: Set, dto: CardDTO) -> Card:
     row.subtypes = dto.subtypes
     row.types = dto.types
     row.national_pokedex_numbers = dto.national_pokedex_numbers
+    row.evolves_from = dto.evolves_from
     row.image_small = dto.image_small
     row.image_large = dto.image_large
-    return row
 
 
 def ingest_sets_and_cards(
@@ -83,8 +93,7 @@ def ingest_sets_and_cards(
         try:
             cards = list(source.fetch_cards(dto.ptcg_set_id))
             set_row = _upsert_set(db, dto)
-            for card_dto in cards:
-                _upsert_card(db, set_row, card_dto)
+            _upsert_cards(db, set_row, cards)
             db.flush()
             ensure_placeholders(db, set_row.id)
             db.commit()

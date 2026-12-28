@@ -13,14 +13,15 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, insert, select
 from sqlalchemy.orm import Session
 
 from app.ingest.printing_tags import printing_label
-from app.models import Card, CardVariant, CollectionItem, Goal, GoalItem, Set
+from app.models import Card, CardVariant, Goal, GoalItem, Set
 from app.models.enums import Condition, GoalType, Variant
 from app.services.cards import CardQuery, variant_ids
 from app.services.costs import CostParams, SinglesCostBreakdown, singles_cost
+from app.services.ownership import owned_quantities
 from app.services.prices import get_current_prices
 
 
@@ -75,6 +76,12 @@ def _infer_set_id(db: Session, goal: Goal) -> int | None:
     return set_ids[0] if len(set_ids) == 1 else None
 
 
+def _insert_items(db: Session, goal: Goal, ids: Iterable[int]) -> None:
+    rows = [{"goal_id": goal.id, "card_variant_id": i, "required_qty": 1} for i in ids]
+    if rows:
+        db.execute(insert(GoalItem), rows)
+
+
 def materialize_goal_items(db: Session, goal: Goal) -> None:
     if goal.goal_type == GoalType.CUSTOM:
         return
@@ -86,9 +93,7 @@ def materialize_goal_items(db: Session, goal: Goal) -> None:
         ids = []
 
     db.execute(delete(GoalItem).where(GoalItem.goal_id == goal.id))
-    for variant_id in ids:
-        db.add(GoalItem(goal_id=goal.id, card_variant_id=variant_id, required_qty=1))
-    db.flush()
+    _insert_items(db, goal, ids)
     if goal.goal_type == GoalType.FILTER:
         goal.set_id = _infer_set_id(db, goal)
     db.commit()
@@ -107,13 +112,16 @@ def create_goal(
     goal_type: GoalType,
     set_id: int | None = None,
     filter_json: dict | None = None,
-    target_condition: Condition = Condition.NM,
+    target_condition: Condition = Condition.DMG,
     card_variant_ids: Sequence[int] | None = None,
 ) -> Goal:
     """Create a goal and materialise its items.
 
     `card_variant_ids` is only read for CUSTOM goals, which start from exactly that list (and
     may start empty, to be filled from the card search).
+
+    `target_condition` is the worst condition that counts as owned. The default, DMG, counts
+    every copy.
     """
     if goal_type == GoalType.CUSTOM:
         missing = set(card_variant_ids or []) - _existing_variant_ids(db, card_variant_ids or [])
@@ -175,14 +183,9 @@ def _add_items(db: Session, goal: Goal, ids: Iterable[int]) -> int:
     present = set(
         db.execute(select(GoalItem.card_variant_id).where(GoalItem.goal_id == goal.id)).scalars()
     )
-    added = 0
-    for variant_id in dict.fromkeys(ids):
-        if variant_id in present:
-            continue
-        db.add(GoalItem(goal_id=goal.id, card_variant_id=variant_id, required_qty=1))
-        added += 1
-    db.flush()
-    return added
+    new = [variant_id for variant_id in dict.fromkeys(ids) if variant_id not in present]
+    _insert_items(db, goal, new)
+    return len(new)
 
 
 @dataclass(slots=True)
@@ -223,7 +226,9 @@ def edit_goal_items(
     goal.set_id = _infer_set_id(db, goal)
     db.commit()
 
-    count = len(db.execute(select(GoalItem.id).where(GoalItem.goal_id == goal_id)).all())
+    count = db.execute(
+        select(func.count()).select_from(GoalItem).where(GoalItem.goal_id == goal_id)
+    ).scalar_one()
     return GoalItemsEdit(added=added, removed=removed, item_count=count)
 
 
@@ -302,17 +307,9 @@ def get_goal_need_list(
         )
     ).all()
 
-    variant_ids_in_goal = [gi.card_variant_id for gi, _, _, _ in rows]
-    owned_by_variant: dict[int, int] = {}
-    if variant_ids_in_goal:
-        owned_rows = db.execute(
-            select(CollectionItem.card_variant_id, CollectionItem.quantity).where(
-                CollectionItem.collection_id == collection_id,
-                CollectionItem.card_variant_id.in_(variant_ids_in_goal),
-            )
-        ).all()
-        for card_variant_id, qty in owned_rows:
-            owned_by_variant[card_variant_id] = owned_by_variant.get(card_variant_id, 0) + qty
+    owned_by_variant = owned_quantities(
+        db, collection_id, worst_condition=goal.target_condition
+    )
 
     product_ids = sorted(
         {cv.tcgplayer_product_id for _, cv, _, _ in rows if cv.tcgplayer_product_id}

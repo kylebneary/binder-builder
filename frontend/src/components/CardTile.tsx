@@ -100,17 +100,51 @@ export function CardTileBase({
   );
 }
 
-export default function CardTile({ card }: { card: CardOut }) {
+export default function CardTile({
+  card,
+  onSetQuantity,
+}: {
+  card: CardOut;
+  /** Given when the tile may change what is owned: shows a copy counter while pointed at. */
+  onSetQuantity?: (variantId: number, quantity: number) => void;
+}) {
   const canonical = card.variants.find((v) => v.is_canonical) ?? card.variants[0];
+  const quantity = canonical?.owned_quantity ?? 0;
+  const button =
+    "h-6 w-6 rounded bg-raised font-mono text-[13px] leading-none text-ink hover:text-accent-text disabled:text-ink-4";
 
   return (
-    <CardTileBase
-      name={card.name}
-      number={card.number}
-      rarity={card.rarity}
-      imageSmall={card.image_small}
-      price={canonical?.market_price ?? null}
-      owned={card.is_owned}
-    />
+    <div className="group/tile relative">
+      <CardTileBase
+        name={card.name}
+        number={card.number}
+        rarity={card.rarity}
+        imageSmall={card.image_small}
+        price={canonical?.market_price ?? null}
+        owned={card.is_owned}
+      />
+      {canonical && onSetQuantity && (
+        <div className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-2 rounded-b-lg bg-canvas/90 py-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover/tile:opacity-100">
+          <button
+            type="button"
+            className={button}
+            disabled={quantity === 0}
+            aria-label={`One fewer ${card.name} ${card.number}`}
+            onClick={() => onSetQuantity(canonical.id, quantity - 1)}
+          >
+            &minus;
+          </button>
+          <span className="w-4 text-center font-mono text-[12px] text-ink">{quantity}</span>
+          <button
+            type="button"
+            className={button}
+            aria-label={`One more ${card.name} ${card.number}`}
+            onClick={() => onSetQuantity(canonical.id, quantity + 1)}
+          >
+            +
+          </button>
+        </div>
+      )}
+    </div>
   );
 }

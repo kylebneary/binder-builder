@@ -1,7 +1,7 @@
 """Typer CLI. Every optimizer/ingest capability must be reachable here without the UI."""
 
 import json
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -10,7 +10,7 @@ import typer
 from rich.console import Console
 from sqlalchemy import func, select
 
-from app.binder.export import ExportError
+from app.binder.export import CutMode, ExportError
 from app.binder.layout import AutoLayoutMode
 from app.binder.michi import ClusterKey, ScoreWeights
 from app.config import get_settings
@@ -18,6 +18,11 @@ from app.db import SessionLocal
 from app.ingest.cards import ingest_sets_and_cards
 from app.ingest.pokemontcg import PokemonTcgCardSource
 from app.ingest.pokemontcg_github import PokemonTcgGithubMirrorSource
+from app.ingest.price_archive import (
+    PriceArchiveClient,
+    backfill_prices,
+    tracked_set_ids,
+)
 from app.ingest.prices import ingest_group_prices, resolve_group_set_pairs, sync_set_codes
 from app.ingest.pullrates import load_pull_rate_profiles, sync_pull_rates_to_db
 from app.ingest.sealed_map import (
@@ -44,9 +49,13 @@ from app.services.csv_import import apply_import, dry_run_import, parse_csv
 from app.services.goals import GoalEditError
 from app.services.inserts import InsertError, list_inserts, save_insert
 from app.services.michi import apply_michi_layout, extract_colors
-from app.services.simulation_runs import run_search_and_cache
-from app.sim.optimizer import Objective
-from app.sim.types import CostParams
+from app.services.simulation_runs import (
+    run_search_and_cache,
+    run_sensitivity,
+    sim_result_from_dict,
+)
+from app.sim.optimizer import Objective, Target, p_cost_within
+from app.sim.types import CostParams, Strategy
 
 app = typer.Typer(help="binder-builder")
 ingest_app = typer.Typer(help="Data ingestion")
@@ -117,6 +126,41 @@ def ingest_cards(
         raise typer.Exit(code=1)
 
 
+def _backfill_prices(set_refs: list[str] | None, start: date, end: date, every: int) -> None:
+    client = PriceArchiveClient()
+    db = SessionLocal()
+    try:
+        if set_refs:
+            found = {
+                s.ptcg_set_id: s.id
+                for s in db.execute(
+                    select(SetModel).where(SetModel.ptcg_set_id.in_(set_refs))
+                ).scalars()
+            }
+            unknown = sorted(set(set_refs) - set(found))
+            if unknown:
+                console.print(f"[red]No set with id {', '.join(unknown)}.[/red]")
+                raise typer.Exit(code=1)
+            set_ids = list(found.values())
+        else:
+            set_ids = tracked_set_ids(db)
+        try:
+            result = backfill_prices(
+                db, client, set_ids, start, end, every,
+                on_day=lambda day, n: console.print(f"{day}: {n} prices"),
+            )
+        except (RuntimeError, httpx.HTTPError) as exc:
+            console.print(f"[red]{exc}[/red]\nDays loaded so far are kept; run it again to resume.")
+            raise typer.Exit(code=1) from exc
+    finally:
+        client.close()
+        db.close()
+    console.print(
+        f"Loaded {len(result.loaded)} days ({result.n_prices} prices), skipped "
+        f"{len(result.already_loaded)} already loaded, {len(result.unavailable)} not archived."
+    )
+
+
 @ingest_app.command("prices")
 def ingest_prices(
     group: list[int] | None = typer.Option(
@@ -138,17 +182,36 @@ def ingest_prices(
             "only exposes current prices, so this changes what's recorded, not what's fetched."
         ),
     ),
-    backfill: bool = typer.Option(False, "--backfill", help="Pull archived historical bundles."),
+    backfill: bool = typer.Option(
+        False,
+        "--backfill",
+        help=(
+            "Load past prices from tcgcsv's daily archives instead of today's, for --set or, "
+            "without it, every set you own a card from or have a goal in."
+        ),
+    ),
+    since: str = typer.Option(
+        "2024-02-08", "--since", help="With --backfill: first day, YYYY-MM-DD."
+    ),
+    until: str | None = typer.Option(
+        None, "--until", help="With --backfill: last day, default yesterday."
+    ),
+    every: int = typer.Option(
+        7, "--every", min=1, help="With --backfill: load one day in this many. 1 is every day."
+    ),
 ) -> None:
     """Pull daily prices from tcgcsv. tcgcsv publishes ~20:00 UTC; run this at 20:30."""
     if backfill:
-        console.print(
-            "[red]--backfill is not implemented: docs/03-data-sources.md mentions archived "
-            "daily bundles exist but doesn't give a URL pattern or schema to fetch them from, "
-            "so this isn't guessed at. Use --date to backfill by hand from a known snapshot "
-            "instead.[/red]"
+        if group or as_of:
+            console.print("[red]--backfill works with --set, not --group or --date.[/red]")
+            raise typer.Exit(code=1)
+        _backfill_prices(
+            set_id,
+            date.fromisoformat(since),
+            date.fromisoformat(until) if until else date.today() - timedelta(days=1),
+            every,
         )
-        raise typer.Exit(code=1)
+        return
 
     observed_on = date.fromisoformat(as_of) if as_of else date.today()
 
@@ -307,7 +370,9 @@ def import_csv(
     of these three tools (see app/services/csv_import.py) -- always check the printed column
     mapping and the dry-run diff before trusting an --apply run.
     """
-    content = Path(path).read_text(encoding="utf-8")
+    # utf-8-sig: Excel starts its CSV files with a byte order mark, which would otherwise become
+    # part of the first column's name.
+    content = Path(path).read_text(encoding="utf-8-sig")
     columns, rows = parse_csv(content)
     console.print(f"Detected columns: {columns}")
     if not rows:
@@ -321,9 +386,12 @@ def import_csv(
         db.close()
 
     matched = [r for r in results if r.status == "matched"]
-    problems = [r for r in results if r.status != "matched"]
+    n_empty = sum(1 for r in results if r.status == "empty")
+    problems = [r for r in results if r.status not in ("matched", "empty")]
     verb = "written" if apply else "would be written (dry run -- pass --apply to write)"
-    console.print(f"{len(matched)} / {len(results)} rows matched, {verb}")
+    console.print(f"{len(matched)} / {len(results) - n_empty} rows matched, {verb}")
+    if n_empty:
+        console.print(f"{n_empty} rows name no card (empty slots)")
     for r in problems:
         console.print(f"[yellow]line {r.line_number}: {r.status} -- {r.detail}[/yellow]")
 
@@ -337,7 +405,8 @@ def export_csv(path: str) -> None:
         content = export_collection_csv(db, collection.id)
     finally:
         db.close()
-    Path(path).write_text(content)
+    # Excel only reads accents correctly with the mark; newline="" keeps the CSV's own endings.
+    Path(path).write_text(content, encoding="utf-8-sig", newline="")
     console.print(f"Wrote {path}")
 
 
@@ -674,6 +743,22 @@ def sim_run(
     trials: int = 20_000,
     objective: str = "min_expected_cost",
     seed: int = 0,
+    budget: float | None = typer.Option(
+        None, "--budget", help="Dollars, for max_completion_under_budget."
+    ),
+    target_completion: float = typer.Option(
+        0.8, "--target", help="Share of the needed cards to get from packs, 0 to 1."
+    ),
+    confidence: float = typer.Option(0.9, "--confidence", help="How surely, 0 to 1."),
+    bulk_lot_price: float | None = typer.Option(
+        None, "--bulk-lot", help="Price of a lot holding all the cheap cards you still need."
+    ),
+    show: int = typer.Option(10, "--show", help="How many strategies to list."),
+    check: bool = typer.Option(
+        False,
+        "--sensitivity",
+        help="Also test whether the best sealed strategy holds up if the estimates are off.",
+    ),
 ) -> None:
     """Optimize a completion goal and print the ranked strategies."""
     try:
@@ -689,7 +774,12 @@ def sim_run(
     try:
         try:
             result = run_search_and_cache(
-                db, goal_id, parsed_objective, CostParams(), n_trials=trials, seed=seed
+                db,
+                goal_id,
+                Target(parsed_objective, budget, target_completion, confidence),
+                CostParams(bulk_lot_price=bulk_lot_price),
+                n_trials=trials,
+                seed=seed,
             )
         except ValueError as exc:
             console.print(f"[red]{exc}[/red]")
@@ -699,6 +789,19 @@ def sim_run(
             p.id: p.name
             for p in db.execute(select(SealedProduct)).scalars().all()
         }
+        rows = [(run.strategy_json, run.results_json) for run in result.runs]
+        best_sealed = next((units for units, _ in rows if units), None)
+        tornado = None
+        if check and best_sealed:
+            strategy = Strategy(units={int(pid): qty for pid, qty in best_sealed.items()})
+            tornado = run_sensitivity(
+                db,
+                goal_id,
+                strategy,
+                CostParams(bulk_lot_price=bulk_lot_price),
+                n_trials=trials,
+                seed=seed,
+            )
     finally:
         db.close()
 
@@ -707,33 +810,54 @@ def sim_run(
         for u in result.unsimulatable:
             console.print(f"  {u['name']} -- {u['reason']}")
 
-    baseline = next((r for r in result.runs if not r.strategy_json), None)
-    baseline_mean = baseline.results_json["mean"] if baseline else None
+    baseline_mean = next(r["mean"] for units, r in rows if not units)
 
-    console.print(f"Goal {goal_id} -- objective: {parsed_objective.value}")
-    for run in result.runs:
-        if run.strategy_json:
-            label = ", ".join(
-                f"{qty}x {product_names.get(int(pid), pid)}"
-                for pid, qty in run.strategy_json.items()
-            )
-        else:
-            label = "singles only"
-        r = run.results_json
-        delta = (
-            f" ({r['mean'] - baseline_mean:+.2f} vs. singles)"
-            if baseline_mean is not None and run.strategy_json
-            else ""
+    console.print(
+        f"Goal {goal_id} -- objective: {parsed_objective.value} "
+        f"({result.n_evaluated} strategies compared)"
+    )
+    for i, (units, r) in enumerate(rows):
+        if i >= show and units:
+            continue
+        label = ", ".join(
+            f"{qty}x {product_names.get(int(pid), pid)}" for pid, qty in units.items()
         )
-        console.print(
-            f"  {label}: mean ${r['mean']:.2f}, p90 ${r['p90']:.2f}{delta}"
-        )
+        line = f"  {label or 'singles only'}: mean ${r['mean']:.2f}, p90 ${r['p90']:.2f}"
+        if budget is not None:
+            chance = p_cost_within(sim_result_from_dict(r), budget)
+            line += f", {chance:.0%} chance within ${budget:.2f}"
+        if units:
+            line += f" ({r['mean'] - baseline_mean:+.2f} vs. singles)"
+        console.print(line, highlight=False)
 
     if result.uncovered_needed_price_sum:
         console.print(
-            f"[yellow]${result.uncovered_needed_price_sum} of needed cards are outside this "
-            "profile's rarity coverage and not reflected above -- add it by hand to any total "
-            "you use.[/yellow]"
+            f"[yellow]${result.uncovered_needed_price_sum:.2f} of every total above is cards "
+            "that packs cannot contain under this pull-rate profile.[/yellow]"
+        )
+    if result.unpriced_needed_count:
+        console.print(
+            f"[yellow]{result.unpriced_needed_count} needed cards have no price and are not in "
+            "any total.[/yellow]"
+        )
+    if check and tornado is None:
+        console.print("No sealed strategy to test: nothing here beats or rivals singles.")
+    if tornado:
+        assert best_sealed is not None
+        label = ", ".join(
+            f"{qty}x {product_names.get(int(pid), pid)}" for pid, qty in best_sealed.items()
+        )
+        console.print(f"What {label} would cost if an estimate is off:")
+        for factor in tornado["factors"]:
+            console.print(
+                f"  {factor['name']}: ${factor['low_cost']:.2f} to ${factor['high_cost']:.2f}",
+                highlight=False,
+            )
+        console.print(
+            "Whether it beats singles does not change under any of these."
+            if tornado["robust"]
+            else "[yellow]Not robust: at least one of these changes whether it beats "
+            "singles.[/yellow]"
         )
 
 
@@ -1027,6 +1151,11 @@ def binder_export_pdf(
     binder_id: int,
     path: str = typer.Option("inserts.pdf", "--path", help="Where to write the PDF."),
     page_size: str = typer.Option("letter", "--page-size", help="letter | a4"),
+    per_pocket: bool = typer.Option(
+        False,
+        "--per-pocket",
+        help="Cut art into one card-size piece per pocket, for pages with a weld between them.",
+    ),
 ) -> None:
     """Write the print-ready insert sheets.
 
@@ -1035,7 +1164,8 @@ def binder_export_pdf(
     """
     db = SessionLocal()
     try:
-        out = export_binder_inserts_pdf(db, binder_id, path, page_size=page_size)
+        cut = CutMode.PER_POCKET if per_pocket else CutMode.WHOLE
+        out = export_binder_inserts_pdf(db, binder_id, path, page_size=page_size, cut=cut)
     except ExportError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from None
@@ -1168,7 +1298,7 @@ def binder_michi(
     if "colour" in score.unmeasured:
         console.print(
             "[yellow]Colour coherence did not count: no card in this set has a dominant colour "
-            "yet. Run `bb binder extract-colors --set " + set_code + "` first.[/yellow]"
+            "yet. Run `bb binder extract-colors` first.[/yellow]"
         )
 
 

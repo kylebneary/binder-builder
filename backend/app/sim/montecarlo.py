@@ -8,10 +8,21 @@ the first line rather than optimising later.
 Scatter-adding pulled cards into a (n_trials, n_pool) count matrix uses `np.bincount` on a flat
 `trial*n_pool + card` index, not `np.add.at` (unbuffered, much slower at this scale): every hit
 across every slot/repeat/guarantee is appended to one list and bincount'd once at the end.
+
+COMMON RANDOM NUMBERS: the nth unit of a product always opens to the same cards for a given seed,
+whatever else the strategy holds. Strategies are therefore compared on the same luck, so a
+difference in their means is a real difference and not two different draws -- and `PullSampler`
+can build "k + 1 boxes" by opening one more box instead of starting again from nothing.
 """
 import numpy as np
 
 from app.sim.types import BoxSpec, CardPool, CostParams, SimResult, Strategy
+
+# Recorded with every saved run. Raise it when a change here can change a result, so runs saved by
+# older code are not reused.
+ENGINE_VERSION = "0.2.0"
+
+_PERCENTS = np.arange(101)
 
 
 def _draw_box_guarantees(
@@ -61,92 +72,140 @@ def _draw_box_guarantees(
     return np.concatenate(hits)
 
 
+def _draw_slots(
+    box: BoxSpec, pool: CardPool, n_packs: int, n_trials: int, rng: np.random.Generator
+) -> list[np.ndarray]:
+    """Flat `trial*n_pool + card` indices for every ordinary slot draw.
+
+    One uniform number decides both the outcome and the card within it: where the number falls
+    inside the outcome's share of [0, 1) picks the card, every card being equally likely.
+    """
+    n_pool = len(pool.variant_ids)
+    variant_lookup = {name: i for i, name in enumerate(pool.variants)}
+    trial_offsets = (np.arange(n_trials, dtype=np.int64) * n_pool)[:, None]
+    hits: list[np.ndarray] = []
+
+    for slot in box.pack.slots:
+        candidates = [
+            np.flatnonzero(
+                (pool.rarity_index == rarity_idx)
+                & (pool.variant_index == variant_lookup.get(variant, -1))
+            )
+            for rarity_idx, variant in zip(slot.rarity_indices, slot.variants, strict=True)
+        ]
+        sizes = np.array([c.size for c in candidates])
+        if sizes.sum() == 0:
+            continue
+        cards = np.concatenate(candidates)
+        starts = np.cumsum(sizes) - sizes
+        upper = np.cumsum(slot.probabilities)
+        upper /= upper[-1]
+        lower = np.concatenate([[0.0], upper[:-1]])
+        width = np.maximum(upper - lower, np.finfo(float).tiny)
+
+        for _ in range(slot.repeat):
+            u = rng.random((n_trials, n_packs))
+            if sizes.size == 1:
+                hits.append((cards[(u * sizes[0]).astype(np.int64)] + trial_offsets).ravel())
+                continue
+            outcome = np.searchsorted(upper, u, side="right")
+            size = sizes[outcome]
+            within = ((u - lower[outcome]) / width[outcome] * size).astype(np.int64)
+            position = starts[outcome] + np.minimum(within, size - 1)
+            # An outcome with no card in this pool (a rarity with no priced printing) yields
+            # nothing rather than being spread over the others.
+            found = size > 0
+            hits.append((cards[position * found] + trial_offsets)[found])
+    return hits
+
+
 def draw_boxes(
     box: BoxSpec, pool: CardPool, n_boxes: int, n_trials: int, rng: np.random.Generator
 ) -> np.ndarray:
     """Return a (n_trials, n_pool) int16 count matrix of cards pulled.
 
-    Order of operations matters:
-      1. draw guaranteed hits per box WITHOUT replacement from their rarity pool
-      2. assign them to distinct packs
-      3. fill remaining slots from the renormalised slot distributions
-
-    Step 2/3's "distinct packs" and "renormalised" nuances are approximated: guarantees are
-    additive on top of independent slot draws rather than replacing/renormalising them (see
-    `_draw_box_guarantees`'s docstring) -- aggregate per-box counts are all `draw_boxes` returns,
-    so no per-pack bookkeeping is needed regardless.
+    Guarantees are additive on top of independent slot draws rather than replacing or
+    renormalising them (see `_draw_box_guarantees`'s docstring). Aggregate counts are all this
+    returns, so no per-pack bookkeeping is needed.
     """
     n_pool = len(pool.variant_ids)
     n_packs = box.packs_per_box * n_boxes
     if n_pool == 0 or n_packs == 0 or n_trials == 0:
         return np.zeros((n_trials, n_pool), dtype=np.int16)
 
-    variant_lookup = {name: i for i, name in enumerate(pool.variants)}
-    flat_hits: list[np.ndarray] = []
-
-    for slot in box.pack.slots:
-        candidates_per_outcome = []
-        for rarity_idx, variant in zip(slot.rarity_indices, slot.variants, strict=True):
-            variant_idx = variant_lookup.get(variant)
-            if variant_idx is None:
-                candidates_per_outcome.append(np.empty(0, dtype=np.int64))
-                continue
-            mask = (pool.rarity_index == rarity_idx) & (pool.variant_index == variant_idx)
-            candidates_per_outcome.append(np.flatnonzero(mask))
-
-        n_outcomes = len(slot.probabilities)
-        for _ in range(slot.repeat):
-            if n_outcomes == 1:
-                outcome_idx = np.zeros((n_trials, n_packs), dtype=np.int64)
-            else:
-                outcome_idx = rng.choice(
-                    n_outcomes, size=(n_trials, n_packs), p=slot.probabilities
-                )
-            for i, candidates in enumerate(candidates_per_outcome):
-                if candidates.size == 0:
-                    continue
-                cell_mask = outcome_idx == i
-                n_hits = int(cell_mask.sum())
-                if n_hits == 0:
-                    continue
-                trial_idx = np.nonzero(cell_mask)[0]
-                chosen_cards = candidates[rng.integers(0, candidates.size, size=n_hits)]
-                flat_hits.append(trial_idx.astype(np.int64) * n_pool + chosen_cards)
-
+    hits = _draw_slots(box, pool, n_packs, n_trials, rng)
     guarantee_hits = _draw_box_guarantees(box, pool, n_boxes, n_trials, rng)
     if guarantee_hits is not None:
-        flat_hits.append(guarantee_hits)
-
-    if not flat_hits:
+        hits.append(guarantee_hits)
+    if not hits:
         return np.zeros((n_trials, n_pool), dtype=np.int16)
 
-    flat = np.concatenate(flat_hits)
-    counts = np.bincount(flat, minlength=n_trials * n_pool).reshape(n_trials, n_pool)
-    return counts.astype(np.int16)
+    counts = np.bincount(np.concatenate(hits), minlength=n_trials * n_pool)
+    return counts.reshape(n_trials, n_pool).astype(np.int16)
 
 
-def singles_cost(needed_mask: np.ndarray, pool: CardPool, params: CostParams) -> np.ndarray:
-    """Vectorised over trials. `needed_mask` is (n_trials, n_pool) bool: still needed after this
+class PullSampler:
+    """Cards pulled from 0..k units of each product, built up one unit at a time and remembered.
+
+    A search asks for the same product at many quantities. Keeping the running totals turns
+    "open 1, then 2, then 3 ... boxes from scratch" into opening each box once.
+    """
+
+    # Oldest totals are dropped past this. A dropped quantity is redrawn, identically, if needed.
+    MAX_BYTES = 256 * 1024 * 1024
+
+    def __init__(
+        self, pool: CardPool, boxes: dict[int, BoxSpec], n_trials: int, seed: int
+    ) -> None:
+        self.pool = pool
+        self.boxes = boxes
+        self.n_trials = n_trials
+        self.seed = seed
+        self._totals: dict[tuple[int, int], np.ndarray] = {}
+
+    def pulled(self, product_id: int, quantity: int) -> np.ndarray:
+        """(n_trials, n_pool) counts from `quantity` units. Read-only: it is the cached array."""
+        have = quantity
+        while have > 0 and (product_id, have) not in self._totals:
+            have -= 1
+        if have > 0:
+            total = self._totals[product_id, have]
+        else:
+            total = np.zeros((self.n_trials, len(self.pool.variant_ids)), dtype=np.int16)
+        for unit in range(have + 1, quantity + 1):
+            rng = np.random.default_rng([self.seed, product_id, unit])
+            total = total + draw_boxes(self.boxes[product_id], self.pool, 1, self.n_trials, rng)
+        if quantity > 0:
+            self._totals[product_id, quantity] = total
+            while len(self._totals) > 1 and len(self._totals) * total.nbytes > self.MAX_BYTES:
+                del self._totals[next(iter(self._totals))]
+        return total
+
+
+def singles_cost(still_needed: np.ndarray, pool: CardPool, params: CostParams) -> np.ndarray:
+    """Vectorised over trials. `still_needed` is (n_trials, n_pool) copies left to buy after this
     trial's pulls. Mirrors services/costs.singles_cost's seller-consolidation shipping model in
     float (money stays Decimal at that boundary; the simulator is float throughout per
     CLAUDE.md's carve-out)."""
-    subtotal = (needed_mask * pool.prices[None, :]).sum(axis=1)
-    n_needed = needed_mask.sum(axis=1)
-    orders = np.ceil(n_needed / params.cards_per_order)
-    shipping = orders * params.shipping_per_order
-    tax = subtotal * params.sales_tax_rate
-    return subtotal + shipping + tax
+
+    def ordered(counts: np.ndarray, prices: np.ndarray) -> np.ndarray:
+        orders = np.ceil(counts.sum(axis=1) / params.cards_per_order)
+        subtotal = counts @ prices
+        return subtotal * (1.0 + params.sales_tax_rate) + orders * params.shipping_per_order
+
+    one_by_one = ordered(still_needed, pool.prices)
+    if params.bulk_lot_price is None:
+        return one_by_one
+    bulk = pool.prices <= params.bulk_threshold
+    lot = np.where(still_needed[:, bulk].any(axis=1), params.bulk_lot_price, 0.0)
+    with_lot = ordered(still_needed[:, ~bulk], pool.prices[~bulk])
+    return np.minimum(one_by_one, with_lot + lot * (1.0 + params.sales_tax_rate))
 
 
 def liquidation_value(dupes: np.ndarray, pool: CardPool, params: CostParams) -> np.ndarray:
-    """Duplicates net resale, floored at zero below params.resale_floor. Recomputed from
-    pool.prices + params here rather than a fixed pool.resale field -- liquidation_rate and
-    resale_floor are exactly what sensitivity analysis (2.14) perturbs, and baking resale into
-    the pool at build time would make that perturbation silently do nothing."""
-    resale_per_card = np.where(
-        pool.prices >= params.resale_floor, pool.prices * params.liquidation_rate, 0.0
-    )
-    return (dupes * resale_per_card[None, :]).sum(axis=1)
+    """Duplicates net resale, floored at zero below params.resale_floor."""
+    sellable = pool.prices >= params.resale_floor
+    return dupes[:, sellable] @ (pool.prices[sellable] * params.liquidation_rate)
 
 
 def simulate(
@@ -156,48 +215,54 @@ def simulate(
     params: CostParams,
     n_trials: int = 20_000,
     seed: int = 0,
+    sampler: PullSampler | None = None,
 ) -> SimResult:
-    """NetCost = SealedCost + SinglesCost(remaining) - Liquidation(dupes)."""
-    rng = np.random.default_rng(seed)
-    n_pool = len(pool.variant_ids)
-    pulled = np.zeros((n_trials, n_pool), dtype=np.int64)
-    sealed_subtotal = 0.0
-    any_sealed = False
+    """NetCost = SealedCost + SinglesCost(remaining) - Liquidation(dupes).
 
-    for sealed_product_id, qty in strategy.units.items():
-        if qty <= 0:
-            continue
-        any_sealed = True
-        box = boxes[sealed_product_id]
-        pulled += draw_boxes(box, pool, n_boxes=qty, n_trials=n_trials, rng=rng)
-        sealed_subtotal += box.unit_price * qty
+    `sampler` only saves work: pass one to share pulls between strategies. It must have been
+    built from the same pool layout, packs, trial count and seed.
+    """
+    units = {pid: qty for pid, qty in strategy.units.items() if qty > 0}
+    needed = pool.needed.astype(np.int16)
 
-    sealed_cost = sealed_subtotal * (1.0 + params.sales_tax_rate)
-    if any_sealed:
-        sealed_cost += params.sealed_shipping
+    if units:
+        sampler = sampler or PullSampler(pool, boxes, n_trials, seed)
+        pulled = np.zeros((n_trials, len(needed)), dtype=np.int16)
+        for pid, qty in units.items():
+            pulled += sampler.pulled(pid, qty)
+        sealed_subtotal = sum(boxes[pid].unit_price * qty for pid, qty in units.items())
+        sealed_cost = sealed_subtotal * (1.0 + params.sales_tax_rate) + params.sealed_shipping
+    else:
+        # Buying only singles involves no luck, so one row stands for every trial.
+        pulled = np.zeros((1, len(needed)), dtype=np.int16)
+        sealed_cost = 0.0
 
-    needed_broadcast = np.broadcast_to(pool.needed, pulled.shape)
-    still_needed_mask = needed_broadcast & (pulled == 0)
-    dupes = np.maximum(pulled - pool.needed.astype(np.int64)[None, :], 0)
-
-    singles = singles_cost(still_needed_mask, pool, params)
-    liquidation = liquidation_value(dupes, pool, params)
-    net_cost = sealed_cost + singles - liquidation
-
-    p_complete = float((~still_needed_mask.any(axis=1)).mean())
-    expected_cards_remaining = float(still_needed_mask.sum(axis=1).mean())
+    still_needed = np.maximum(needed - pulled, 0)
+    dupes = np.maximum(pulled - needed, 0)
+    net_cost = (
+        sealed_cost
+        + singles_cost(still_needed, pool, params)
+        - liquidation_value(dupes, pool, params)
+    )
+    remaining = still_needed.sum(axis=1)
+    if not units:
+        net_cost = np.full(n_trials, net_cost[0])
+        remaining = np.full(n_trials, remaining[0])
 
     counts, edges = np.histogram(net_cost, bins=30)
+    percentiles = np.percentile(net_cost, _PERCENTS)
 
     return SimResult(
         mean=float(net_cost.mean()),
         sd=float(net_cost.std(ddof=1)) if n_trials > 1 else 0.0,
-        p10=float(np.percentile(net_cost, 10)),
-        p50=float(np.percentile(net_cost, 50)),
-        p90=float(np.percentile(net_cost, 90)),
-        p95=float(np.percentile(net_cost, 95)),
-        p_complete_from_sealed=p_complete,
-        expected_cards_remaining=expected_cards_remaining,
+        p10=float(percentiles[10]),
+        p50=float(percentiles[50]),
+        p90=float(percentiles[90]),
+        p95=float(percentiles[95]),
+        p_complete_from_sealed=float((remaining == 0).mean()),
+        expected_cards_remaining=float(remaining.mean()),
+        cost_percentiles=percentiles,
+        remaining_percentiles=np.percentile(remaining, _PERCENTS),
         histogram=(counts, edges),
         n_trials=n_trials,
         seed=seed,

@@ -14,10 +14,9 @@ class CardPool:
 
     variant_ids: np.ndarray      # int64, card_variant.id
     prices: np.ndarray           # float64, acquisition price
-    resale: np.ndarray           # float64, expected net resale
     rarity_index: np.ndarray     # int32, index into `rarities`
     variant_index: np.ndarray    # int32, index into `variants` (normal/holofoil/reverse_holo/...)
-    needed: np.ndarray           # bool, part of goal and not owned
+    needed: np.ndarray           # copies the goal still needs (0 or 1 for almost every card)
     rarities: list[str] = field(default_factory=list)
     variants: list[str] = field(default_factory=list)
 
@@ -70,9 +69,10 @@ class CostParams:
     sales_tax_rate: float = 0.0
     liquidation_rate: float = 0.70
     resale_floor: float = 2.00
+    # With a lot price set, cards at or under the threshold can also be bought together as one
+    # bulk lot at that price, whenever that beats buying them one by one.
     bulk_threshold: float = 0.35
     bulk_lot_price: float | None = None
-    price_basis: str = "market"   # "market" | "low" | blended
 
 
 @dataclass(slots=True)
@@ -92,6 +92,10 @@ class SimResult:
     p95: float
     p_complete_from_sealed: float
     expected_cards_remaining: float
+    # The 0th..100th percentiles of net cost, and of cards still missing after opening everything.
+    # Enough to read off any probability without keeping one number per trial.
+    cost_percentiles: np.ndarray
+    remaining_percentiles: np.ndarray
     histogram: tuple[np.ndarray, np.ndarray]
     n_trials: int
     seed: int

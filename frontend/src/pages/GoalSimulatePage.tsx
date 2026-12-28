@@ -46,10 +46,39 @@ import {
   Tr,
 } from "../components/ui";
 
-const OBJECTIVES: { value: Objective; label: string }[] = [
-  { value: "min_expected_cost", label: "Minimize expected cost" },
-  { value: "min_p90_cost", label: "Minimize worst-case (p90) cost" },
+const OBJECTIVES: { value: Objective; label: string; answer: string }[] = [
+  { value: "min_expected_cost", label: "Lowest average cost", answer: "Cheapest path" },
+  {
+    value: "min_p90_cost",
+    label: "Lowest cost when luck is bad (P90)",
+    answer: "Safest path",
+  },
+  {
+    value: "max_completion_under_budget",
+    label: "Best chance to finish within a budget",
+    answer: "Best chance within budget",
+  },
+  {
+    value: "min_cost_for_target_completion",
+    label: "Pull most of it from packs, as cheaply as possible",
+    answer: "Cheapest way to pull it",
+  },
 ];
+
+/** Cost assumptions behind every total, as typed. Empty means "not set". */
+const DEFAULT_COSTS = {
+  liquidationRate: "0.7",
+  resaleFloor: "2",
+  shippingPerOrder: "1.29",
+  cardsPerOrder: "12",
+  salesTaxPercent: "0",
+  bulkLotPrice: "",
+};
+
+function toNumber(text: string): number | undefined {
+  const n = Number(text);
+  return text.trim() === "" || !Number.isFinite(n) ? undefined : n;
+}
 
 function strategyLabel(
   strategy: RankedStrategyOut["strategy"],
@@ -80,8 +109,33 @@ export default function GoalSimulatePage() {
 
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [objective, setObjective] = useState<Objective>("min_expected_cost");
-  const [liquidationRate, setLiquidationRate] = useState(0.7);
-  const [resaleFloor, setResaleFloor] = useState(2.0);
+  const [budget, setBudget] = useState("");
+  const [targetPercent, setTargetPercent] = useState("80");
+  const [costs, setCosts] = useState(DEFAULT_COSTS);
+
+  const needsBudget = objective === "max_completion_under_budget" && !(Number(budget) > 0);
+
+  function costField(key: keyof typeof DEFAULT_COSTS) {
+    return {
+      type: "number",
+      min: "0",
+      value: costs[key],
+      onChange: (e: React.ChangeEvent<HTMLInputElement>) =>
+        setCosts((prev) => ({ ...prev, [key]: e.target.value })),
+    };
+  }
+
+  function costParams() {
+    const tax = toNumber(costs.salesTaxPercent);
+    return {
+      liquidation_rate: toNumber(costs.liquidationRate),
+      resale_floor: toNumber(costs.resaleFloor),
+      shipping_per_order: toNumber(costs.shippingPerOrder),
+      cards_per_order: toNumber(costs.cardsPerOrder),
+      sales_tax_rate: tax === undefined ? undefined : tax / 100,
+      bulk_lot_price: toNumber(costs.bulkLotPrice),
+    };
+  }
 
   function toggle(productId: number) {
     setSelectedIds((prev) => {
@@ -95,8 +149,9 @@ export default function GoalSimulatePage() {
   function runOptimizer() {
     const body: SimulateIn = {
       objective,
-      liquidation_rate: liquidationRate,
-      resale_floor: resaleFloor,
+      budget: toNumber(budget),
+      target_completion: (toNumber(targetPercent) ?? 80) / 100,
+      ...costParams(),
       sealed_product_ids: selectedIds.size > 0 ? Array.from(selectedIds) : undefined,
     };
     runSimulation.mutate(body, { onSuccess: () => runSensitivity.reset() });
@@ -109,8 +164,7 @@ export default function GoalSimulatePage() {
     }
     runSensitivity.mutate({
       sealed_product_ids: unitsAsNumbers,
-      liquidation_rate: liquidationRate,
-      resale_floor: resaleFloor,
+      ...costParams(),
     });
   }
 
@@ -120,7 +174,11 @@ export default function GoalSimulatePage() {
   const response = runSimulation.data;
   const baseline = response?.ranked.find((r) => Object.keys(r.strategy.units).length === 0);
   const best = response?.ranked[0];
+  // Singles cost what they cost, so the charts are about the best strategy that opens something:
+  // how much luck is in it, and how wrong an estimate must be before it changes the answer.
+  const sealed = response?.ranked.find((r) => Object.keys(r.strategy.units).length > 0);
   const products = sealedProducts ?? [];
+  const showsBudget = response?.ranked.some((r) => r.p_within_budget !== null) ?? false;
 
   return (
     <Page>
@@ -160,7 +218,13 @@ export default function GoalSimulatePage() {
                       />
                       <span className="truncate text-ink-2">{p.name}</span>
                       {disabled && (
-                        <Tag>{p.has_pull_rate_profile ? "NO PRICE" : "NO PULL RATES"}</Tag>
+                        <Tag>
+                          {p.packs_per_unit === null
+                            ? "NO PACK COUNT"
+                            : p.has_pull_rate_profile
+                              ? "NO PRICE"
+                              : "NO PULL RATES"}
+                        </Tag>
                       )}
                     </span>
                     <span className="flex-none font-mono text-[12px] text-ink-3">
@@ -191,28 +255,65 @@ export default function GoalSimulatePage() {
               ))}
             </Select>
           </Field>
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="Liquidation rate">
+          {objective === "max_completion_under_budget" && (
+            <Field label="Budget ($)">
               <Input
                 type="number"
-                step="0.05"
-                min="0"
-                max="1"
-                value={liquidationRate}
-                onChange={(e) => setLiquidationRate(Number(e.target.value))}
+                min="1"
+                step="10"
+                value={budget}
+                onChange={(e) => setBudget(e.target.value)}
+                placeholder="Everything included"
               />
+            </Field>
+          )}
+          {objective === "min_cost_for_target_completion" && (
+            <Field
+              label="Share of the missing cards to pull (%)"
+              hint="Reached at least 9 times out of 10. The rest is bought as singles."
+            >
+              <Input
+                type="number"
+                min="1"
+                max="100"
+                step="5"
+                value={targetPercent}
+                onChange={(e) => setTargetPercent(e.target.value)}
+              />
+            </Field>
+          )}
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Resale, share of price">
+              <Input step="0.05" max="1" {...costField("liquidationRate")} />
             </Field>
             <Field label="Resale floor ($)">
-              <Input
-                type="number"
-                step="0.5"
-                min="0"
-                value={resaleFloor}
-                onChange={(e) => setResaleFloor(Number(e.target.value))}
-              />
+              <Input step="0.5" {...costField("resaleFloor")} />
             </Field>
           </div>
-          <Button onClick={runOptimizer} disabled={runSimulation.isPending} className="mt-1 w-full">
+          <details className="group">
+            <summary className="cursor-pointer text-[12px] font-medium text-ink-3 hover:text-ink">
+              Shipping, tax and bulk lots
+            </summary>
+            <div className="mt-3 grid grid-cols-2 gap-3">
+              <Field label="Shipping per order ($)">
+                <Input step="0.1" {...costField("shippingPerOrder")} />
+              </Field>
+              <Field label="Cards per order">
+                <Input step="1" {...costField("cardsPerOrder")} min="1" />
+              </Field>
+              <Field label="Sales tax (%)">
+                <Input step="0.25" {...costField("salesTaxPercent")} />
+              </Field>
+              <Field label="Bulk lot price ($)" hint="One lot of every card at $0.35 or less.">
+                <Input step="1" {...costField("bulkLotPrice")} placeholder="Not used" />
+              </Field>
+            </div>
+          </details>
+          <Button
+            onClick={runOptimizer}
+            disabled={runSimulation.isPending || needsBudget}
+            className="mt-1 w-full"
+          >
             {runSimulation.isPending ? "Solving..." : "Solve"}
           </Button>
           <p className="text-[10.5px] leading-[1.5] text-ink-4">
@@ -238,29 +339,45 @@ export default function GoalSimulatePage() {
           )}
           {Number(response.uncovered_needed_price_sum) > 0 && (
             <Callout>
-              {formatMoney(response.uncovered_needed_price_sum)} of needed cards fall outside this
-              profile&rsquo;s pull-rate coverage and aren&rsquo;t reflected in the costs below.
+              {formatMoney(response.uncovered_needed_price_sum)} of every total below is cards that
+              packs can&rsquo;t contain under these pull rates, such as promos. They are always
+              bought as singles.
+            </Callout>
+          )}
+          {response.unpriced_needed_count > 0 && (
+            <Callout>
+              {response.unpriced_needed_count} needed{" "}
+              {response.unpriced_needed_count === 1 ? "card has" : "cards have"} no price and{" "}
+              {response.unpriced_needed_count === 1 ? "is" : "are"} not in any total below.
             </Callout>
           )}
 
           {best && (
             <CheapestPath
+              title={OBJECTIVES.find((o) => o.value === response.objective)?.answer ?? "Best path"}
               best={best}
               baseline={baseline}
+              runnerUp={sealed}
               products={products}
               nTrials={best.result.n_trials}
             />
           )}
 
           <div>
-            <h2 className="mb-3 text-[14px] font-semibold text-ink">Ranked strategies</h2>
+            <h2 className="mb-3 text-[14px] font-semibold text-ink">
+              Ranked strategies{" "}
+              <span className="font-normal text-ink-3">
+                · best {response.ranked.length} of {response.n_evaluated} compared
+              </span>
+            </h2>
             <Table
               head={
                 <>
                   <Th>Strategy</Th>
                   <Th className="text-right">Mean cost</Th>
                   <Th className="text-right">P90 cost</Th>
-                  <Th className="text-right">Complete from sealed</Th>
+                  {showsBudget && <Th className="text-right">Within budget</Th>}
+                  <Th className="text-right">Cards left to buy</Th>
                   <Th className="text-right">vs. singles</Th>
                 </>
               }
@@ -279,8 +396,13 @@ export default function GoalSimulatePage() {
                     <Td className="text-right font-mono text-[12px]">
                       ${item.result.p90.toFixed(2)}
                     </Td>
+                    {showsBudget && (
+                      <Td className="text-right font-mono text-[12px]">
+                        {((item.p_within_budget ?? 0) * 100).toFixed(0)}%
+                      </Td>
+                    )}
                     <Td className="text-right font-mono text-[12px]">
-                      {(item.result.p_complete_from_sealed * 100).toFixed(0)}%
+                      {item.result.expected_cards_remaining.toFixed(0)}
                     </Td>
                     <Td
                       className={`text-right font-mono text-[12px] ${
@@ -295,24 +417,24 @@ export default function GoalSimulatePage() {
             </Table>
           </div>
 
-          {best && (
+          {sealed && (
             <Panel className="p-4">
               <SectionLabel className="mb-4">
-                Cost distribution · {strategyLabel(best.strategy, products)}
+                Cost distribution · {strategyLabel(sealed.strategy, products)}
               </SectionLabel>
-              <CostHistogram result={best.result} />
+              <CostHistogram result={sealed.result} />
             </Panel>
           )}
 
-          {best && (
+          {sealed && (
             <Panel className="p-4">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <SectionLabel>
-                  Sensitivity · {strategyLabel(best.strategy, products)} vs. singles
+                  Sensitivity · {strategyLabel(sealed.strategy, products)} vs. singles
                 </SectionLabel>
                 <Button
                   variant="secondary"
-                  onClick={() => checkSensitivity(best)}
+                  onClick={() => checkSensitivity(sealed)}
                   disabled={runSensitivity.isPending}
                   className="px-3 py-1.5 text-[12px]"
                 >
@@ -340,13 +462,18 @@ export default function GoalSimulatePage() {
 /** The mockup's "cheapest path" hero: one big mono number, the singles baseline it beats, and
  *  the sealed units that make it up. */
 function CheapestPath({
+  title,
   best,
   baseline,
+  runnerUp,
   products,
   nTrials,
 }: {
+  title: string;
   best: RankedStrategyOut;
   baseline?: RankedStrategyOut;
+  /** The best strategy that opens anything, to compare against when singles win. */
+  runnerUp?: RankedStrategyOut;
   products: SealedProductOut[];
   nTrials: number;
 }) {
@@ -356,11 +483,20 @@ function CheapestPath({
   return (
     <AccentPanel className="flex flex-col gap-4 p-5">
       <div className="flex flex-col gap-1">
-        <SectionLabel className="text-accent-text">Cheapest path</SectionLabel>
+        <SectionLabel className="text-accent-text">{title}</SectionLabel>
         <span className="font-mono text-[30px] font-bold leading-none tracking-[-1px] text-ink">
           ${best.result.mean.toFixed(2)}
         </span>
-        {baseline && (
+        {units.length === 0 && (
+          <span className="text-[12.5px] text-ink-2">
+            Buy singles.
+            {runnerUp &&
+              ` The best sealed option, ${strategyLabel(runnerUp.strategy, products)}, averages $${(
+                runnerUp.result.mean - best.result.mean
+              ).toFixed(2)} more.`}
+          </span>
+        )}
+        {baseline && units.length > 0 && (
           <span className="text-[11.5px] text-ink-3">
             vs ${baseline.result.mean.toFixed(2)} buying every card as a single
             {saving !== null && saving > 0 ? ` · saves $${saving.toFixed(2)}` : ""}
@@ -372,8 +508,8 @@ function CheapestPath({
         <HeroStat label="P50" value={`$${best.result.p50.toFixed(0)}`} />
         <HeroStat label="P90" value={`$${best.result.p90.toFixed(0)}`} />
         <HeroStat
-          label="Complete from sealed"
-          value={`${(best.result.p_complete_from_sealed * 100).toFixed(0)}%`}
+          label="Cards left to buy"
+          value={best.result.expected_cards_remaining.toFixed(0)}
         />
       </div>
 
@@ -514,7 +650,7 @@ function CostHistogram({ result }: { result: RankedStrategyOut["result"] }) {
             tick={{ fontSize: 11, fill: c.axis }}
             stroke={c.grid}
             tickLine={false}
-            width={36}
+            width={48}
           />
           <Tooltip
             formatter={(v: number) => [`${v} trials`, "Count"]}

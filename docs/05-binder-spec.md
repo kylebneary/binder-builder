@@ -69,6 +69,8 @@ Input: a pool of cards plus a set of insert templates. Output: a sequence of spr
 ```
 1. Cluster the pool into groups of 4–14 cards by the chosen key:
      Pokémon species (national_pokedex_number) | artist | dominant colour | evolution line
+     (an evolution line is every species linked by `card.evolves_from`; without that data, or
+     for a species with no links, it is the species itself)
 2. Allocate each group to one spread; groups too large are split across consecutive spreads.
 3. Within a spread, choose a template from the template library whose card-slot count
    best matches the group size.
@@ -103,6 +105,10 @@ Template library lives in `data/binder_templates/*.yaml`: a named grid with type
 **Insert PDF** — the print deliverable. Requirements:
 - exact physical dimensions, no scaling; embed at ≥300 DPI
 - crop marks and a 2 mm bleed on each insert
+- two ways to cut, chosen per export. **Whole** prints an insert at its full span, for art that
+  is cut and slotted by hand. **Per pocket** prints one 63 × 88 mm piece for each pocket, each
+  showing the part of the picture that belongs there, so the seams between pockets fall where the
+  plastic hides them. Art across the gutter also skips what the gutter hides
 - inserts laid out on US Letter and A4 sheets, packed to minimise sheet count
 - a footer noting the binder name and page index so cut pieces stay identifiable
 - reject source images below 300 DPI at the target size with a clear warning rather than
@@ -118,6 +124,9 @@ outlines, and the gutter. Used in the UI and for sharing.
 ## UI notes
 
 - Drag and drop with snapping to the pocket grid; a card dropped onto an occupied pocket swaps.
+- Art inserts are uploaded in the designer and dragged onto the spread like cards. Art that does
+  not fit where it is dropped moves back onto the page, or, on the left page of a side-loading
+  binder, runs across the gutter. Whatever it covers is taken out, and undo puts it back.
 - Show a persistent "not owned" badge on any placement whose card is not in the collection, plus a
   running count. A binder plan that quietly assumes cards you do not have is a bad plan.
 - Live spread preview at real aspect ratio. Collectors judge these by eye; a preview that misstates

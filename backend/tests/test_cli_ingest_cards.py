@@ -33,7 +33,8 @@ class FakeCardSource:
     def fetch_cards(self, set_ref: str):
         if set_ref != "sv8":
             return
-        data = json.loads((FIXTURES / "pokemontcg_cards_sv8.json").read_text(encoding="utf-8"))["data"]
+        text = (FIXTURES / "pokemontcg_cards_sv8.json").read_text(encoding="utf-8")
+        data = json.loads(text)["data"]
         for raw in data:
             images = raw.get("images") or {}
             yield CardDTO(

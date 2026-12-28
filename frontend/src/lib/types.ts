@@ -268,6 +268,11 @@ export type Objective =
 
 export interface SimulateIn {
   objective?: Objective;
+  /** Needed by max_completion_under_budget. */
+  budget?: number;
+  /** For min_cost_for_target_completion: at least this share from packs, this surely. */
+  target_completion?: number;
+  confidence?: number;
   n_trials?: number;
   seed?: number;
   sealed_product_ids?: number[] | null;
@@ -278,6 +283,7 @@ export interface SimulateIn {
   liquidation_rate?: number;
   resale_floor?: number;
   bulk_threshold?: number;
+  bulk_lot_price?: number;
 }
 
 export interface StrategyOut {
@@ -303,6 +309,7 @@ export interface RankedStrategyOut {
   simulation_run_id: number;
   strategy: StrategyOut;
   result: SimResultOut;
+  p_within_budget: number | null;
 }
 
 export interface UnsimulatableProductOut {
@@ -317,6 +324,8 @@ export interface SimulateResponseOut {
   ranked: RankedStrategyOut[];
   unsimulatable: UnsimulatableProductOut[];
   uncovered_needed_price_sum: string;
+  unpriced_needed_count: number;
+  n_evaluated: number;
 }
 
 export interface MassEntryBatchOut {
@@ -338,6 +347,7 @@ export interface SensitivityIn {
   liquidation_rate?: number;
   resale_floor?: number;
   bulk_threshold?: number;
+  bulk_lot_price?: number;
 }
 
 export interface SensitivityFactorOut {
@@ -439,6 +449,16 @@ export interface PlacementOut {
   image_small: string | null;
   image_large: string | null;
   is_owned: boolean;
+  insert_name?: string | null;
+}
+
+export interface InsertAssetOut {
+  id: number;
+  name: string;
+  width_pockets: number;
+  height_pockets: number;
+  dpi: number | null;
+  source_note: string | null;
 }
 
 export interface BinderLayoutOut extends BinderOut {

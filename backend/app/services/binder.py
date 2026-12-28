@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import date
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, insert, select
 from sqlalchemy.orm import Session
 
 from app.binder.layout import (
@@ -26,12 +26,13 @@ from app.models import (
     BinderPlacement,
     Card,
     CardVariant,
-    CollectionItem,
     Goal,
     GoalItem,
+    InsertAsset,
     Set,
 )
 from app.services.collection import get_or_create_default_collection
+from app.services.ownership import owned_quantities
 
 LAYOUT_JSON_VERSION = 1
 
@@ -78,6 +79,7 @@ class PlacementView:
     image_small: str | None = None
     image_large: str | None = None
     is_owned: bool = False
+    insert_name: str | None = None
 
 
 @dataclass(slots=True)
@@ -197,20 +199,13 @@ def _specs_for_binder(db: Session, binder_id: int) -> list[PlacementSpec]:
 def _owned_variant_ids(db: Session, variant_ids: list[int]) -> set[int]:
     """Which of these variants the default collection actually holds (quantity > 0).
 
-    Reuses the default-collection lookup from services/collection.py rather than defining a
-    second notion of "owned".
+    Reuses services/ownership.py rather than defining a second notion of "owned".
     """
     if not variant_ids:
         return set()
     collection = get_or_create_default_collection(db)
-    rows = db.execute(
-        select(CollectionItem.card_variant_id).where(
-            CollectionItem.collection_id == collection.id,
-            CollectionItem.card_variant_id.in_(variant_ids),
-            CollectionItem.quantity > 0,
-        )
-    ).all()
-    return {r[0] for r in rows}
+    owned = owned_quantities(db, collection.id, variant_ids)
+    return {variant_id for variant_id, quantity in owned.items() if quantity > 0}
 
 
 def get_binder_layout(db: Session, binder_id: int) -> BinderLayout | None:
@@ -237,6 +232,15 @@ def get_binder_layout(db: Session, binder_id: int) -> BinderLayout | None:
         card_by_variant = {cv.id: (cv, card) for cv, card in joined}
 
     owned = _owned_variant_ids(db, variant_ids)
+    insert_ids = {r.insert_asset_id for r in rows if r.insert_asset_id is not None}
+    insert_names: dict[int, str] = {}
+    if insert_ids:
+        insert_names = {
+            asset_id: name
+            for asset_id, name in db.execute(
+                select(InsertAsset.id, InsertAsset.name).where(InsertAsset.id.in_(insert_ids))
+            )
+        }
 
     placements: list[PlacementView] = []
     not_owned_count = 0
@@ -253,6 +257,7 @@ def get_binder_layout(db: Session, binder_id: int) -> BinderLayout | None:
             insert_asset_id=r.insert_asset_id,
             spans_gutter=r.spans_gutter,
             z_order=r.z_order,
+            insert_name=insert_names.get(r.insert_asset_id or -1),
         )
         if r.card_variant_id is not None:
             pair = card_by_variant.get(r.card_variant_id)
@@ -412,9 +417,11 @@ def clear_placement(db: Session, binder_id: int, placement_id: int) -> bool:
 
 
 def clear_binder(db: Session, binder_id: int) -> int:
-    result = db.execute(delete(BinderPlacement).where(BinderPlacement.binder_id == binder_id))
+    in_binder = BinderPlacement.binder_id == binder_id
+    count = db.scalar(select(func.count()).select_from(BinderPlacement).where(in_binder)) or 0
+    db.execute(delete(BinderPlacement).where(in_binder))
     db.commit()
-    return result.rowcount or 0
+    return count
 
 
 @dataclass(slots=True)
@@ -449,21 +456,9 @@ def write_placements(
 
     if replace:
         db.execute(delete(BinderPlacement).where(BinderPlacement.binder_id == binder.id))
-    for p in placements:
-        db.add(
-            BinderPlacement(
-                binder_id=binder.id,
-                page_index=p.page_index,
-                row=p.row,
-                col=p.col,
-                row_span=p.row_span,
-                col_span=p.col_span,
-                kind=p.kind,
-                card_variant_id=p.card_variant_id,
-                insert_asset_id=p.insert_asset_id,
-                spans_gutter=p.spans_gutter,
-                z_order=p.z_order,
-            )
+    if placements:
+        db.execute(
+            insert(BinderPlacement), [{"binder_id": binder.id, **asdict(p)} for p in placements]
         )
     db.commit()
 
@@ -696,9 +691,10 @@ def import_layout_json(db: Session, payload: dict, binder_id: int | None = None)
     if binder_id is None:
         binder = create_binder(db, data)
     else:
-        binder = db.get(Binder, binder_id)
-        if binder is None:
+        existing = db.get(Binder, binder_id)
+        if existing is None:
             raise LookupError(f"Binder {binder_id} not found")
+        binder = existing
         db.execute(delete(BinderPlacement).where(BinderPlacement.binder_id == binder.id))
         binder.rows, binder.cols, binder.pages = data.rows, data.cols, data.pages
         binder.is_side_loading, binder.gutter_mm = data.is_side_loading, data.gutter_mm

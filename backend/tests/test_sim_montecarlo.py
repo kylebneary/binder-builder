@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 from app.sim.analytic import expected_remaining_singles_cost
-from app.sim.montecarlo import draw_boxes, simulate
+from app.sim.montecarlo import PullSampler, draw_boxes, simulate
 from app.sim.types import BoxSpec, CardPool, CostParams, PackSpec, SlotSpec, Strategy
 
 RARITIES = ["Common", "Rare"]
@@ -14,7 +14,6 @@ def make_pool(entries: list[tuple[float, str, bool]]) -> CardPool:
     return CardPool(
         variant_ids=np.arange(n, dtype=np.int64),
         prices=np.array([e[0] for e in entries], dtype=np.float64),
-        resale=np.zeros(n, dtype=np.float64),
         rarity_index=np.array([RARITIES.index(e[1]) for e in entries], dtype=np.int32),
         variant_index=np.zeros(n, dtype=np.int32),
         needed=np.array([e[2] for e in entries], dtype=bool),
@@ -147,7 +146,6 @@ def test_exact_per_box_guarantee_is_exact():
     pool = CardPool(
         variant_ids=np.arange(4 + n_chase, dtype=np.int64),
         prices=np.ones(4 + n_chase, dtype=np.float64),
-        resale=np.zeros(4 + n_chase, dtype=np.float64),
         rarity_index=np.array([0, 0, 0, 0] + [1] * n_chase, dtype=np.int32),
         variant_index=np.zeros(4 + n_chase, dtype=np.int32),
         needed=np.zeros(4 + n_chase, dtype=bool),
@@ -206,7 +204,6 @@ def test_100k_trials_36_pack_box_200_cards_under_2_seconds():
     pool = CardPool(
         variant_ids=np.arange(n, dtype=np.int64),
         prices=np.array([e[0] for e in entries], dtype=np.float64),
-        resale=np.zeros(n, dtype=np.float64),
         rarity_index=np.array(
             [{"Common": 0, "Uncommon": 1, "Rare": 2}[e[1]] for e in entries], dtype=np.int32
         ),
@@ -247,3 +244,61 @@ def test_100k_trials_36_pack_box_200_cards_under_2_seconds():
     simulate(strategy, pool, {1: box}, CostParams(), n_trials=100_000, seed=0)
     elapsed = time.perf_counter() - start
     assert elapsed < 2.0, f"simulate() took {elapsed:.2f}s, over the 2s budget"
+
+
+# --- Counts, bulk lots and shared pulls ----------------------------------------------------
+
+
+def test_sampler_builds_the_same_pulls_in_any_order():
+    pool = make_pool([(1.0, "Common", True)] * 5 + [(10.0, "Rare", True)] * 3)
+    box = make_box([make_slot("c", 2, "Common"), make_slot("r", 1, "Rare")], packs_per_box=3)
+    upwards = PullSampler(pool, {1: box}, n_trials=200, seed=7)
+    for k in range(1, 5):
+        upwards.pulled(1, k)
+    straight_there = PullSampler(pool, {1: box}, n_trials=200, seed=7)
+    assert np.array_equal(upwards.pulled(1, 4), straight_there.pulled(1, 4))
+    assert np.array_equal(upwards.pulled(1, 2), straight_there.pulled(1, 2))
+    assert upwards.pulled(1, 4).sum(axis=1).tolist() == [4 * 3 * 3] * 200
+
+
+def test_sampler_redraws_identically_after_forgetting(monkeypatch):
+    monkeypatch.setattr(PullSampler, "MAX_BYTES", 1)
+    pool = make_pool([(10.0, "Rare", True)] * 3)
+    sampler = PullSampler(pool, {1: make_box([make_slot("r", 1, "Rare")], 2)}, 50, seed=1)
+    before = sampler.pulled(1, 2).copy()
+    sampler.pulled(1, 5)
+    assert np.array_equal(sampler.pulled(1, 2), before)
+
+
+def test_outcome_probabilities_and_cards_within_an_outcome_are_uniform():
+    pool = make_pool([(1.0, "Common", True)] * 4 + [(10.0, "Rare", True)] * 2)
+    slot = SlotSpec(
+        label="hit", repeat=1, rarity_indices=np.array([0, 1], dtype=np.int32),
+        probabilities=np.array([0.8, 0.2]), variants=["normal", "normal"],
+    )
+    n = 200_000
+    pulled = draw_boxes(make_box([slot], 1), pool, 1, n, np.random.default_rng(3))
+    # 0.8 over four commons, 0.2 over two rares.
+    np.testing.assert_allclose(pulled.sum(axis=0) / n, [0.2] * 4 + [0.1] * 2, atol=0.004)
+
+
+def test_a_goal_can_need_several_copies():
+    pool = make_pool([(10.0, "Rare", True)])
+    pool.needed = np.array([3])
+    box = make_box([make_slot("r", 1, "Rare")], packs_per_box=1, unit_price=0.0)
+    params = CostParams(shipping_per_order=0.0, liquidation_rate=0.0)
+    results = {
+        k: simulate(Strategy({1: k}), pool, {1: box}, params, n_trials=50).mean for k in range(5)
+    }
+    assert results == {0: 30.0, 1: 20.0, 2: 10.0, 3: 0.0, 4: 0.0}
+
+
+def test_bulk_lot_is_bought_only_when_cheaper():
+    # 24 commons at $0.10 are $2.40 plus two orders' shipping; the $5 rare rides along either way.
+    pool = make_pool([(0.10, "Common", True)] * 24 + [(5.0, "Rare", True)])
+    one_by_one = simulate(Strategy(), pool, {}, CostParams(), n_trials=10).mean
+    assert one_by_one == pytest.approx(2.40 + 5.0 + 3 * 1.29)
+    cheap_lot = simulate(Strategy(), pool, {}, CostParams(bulk_lot_price=1.0), n_trials=10).mean
+    assert cheap_lot == pytest.approx(1.0 + 5.0 + 1.29)
+    dear_lot = simulate(Strategy(), pool, {}, CostParams(bulk_lot_price=50.0), n_trials=10).mean
+    assert dear_lot == pytest.approx(one_by_one)

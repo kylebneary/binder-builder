@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { HoldingGroupKey, HoldingOut } from "../lib/types";
 import { formatMoney, formatPrice, parseMoney } from "../lib/types";
+import { useDeleteHolding } from "../lib/queries";
 import { variantLabel } from "../lib/variants";
 import { CardTileBase } from "./CardTile";
 import { Chip, Input, Segmented, Select, Table, Tag, Td, Th, Tr } from "./ui";
@@ -127,6 +128,38 @@ function SortHeader({
   );
 }
 
+/** Takes a holding out of the collection. Only offered for a row that is one record: a row that
+ * rolls several up would delete cards the table is not showing. */
+function DeleteHolding({ holding }: { holding: HoldingOut }) {
+  const remove = useDeleteHolding();
+  const [asking, setAsking] = useState(false);
+  if (holding.copies > 1) {
+    return (
+      <span
+        className="cursor-help font-mono text-[11px] text-ink-4"
+        title={`${holding.copies} records in this row. Add location above to delete one of them.`}
+      >
+        {holding.copies}&times;
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      disabled={remove.isPending}
+      onClick={() => (asking ? remove.mutate(holding.item_id) : setAsking(true))}
+      onBlur={() => setAsking(false)}
+      aria-label={`Delete ${holding.name} from the collection`}
+      title={remove.error?.message}
+      className={`whitespace-nowrap font-mono text-[11px] transition-colors ${
+        asking || remove.isError ? "text-danger-text" : "text-ink-4 hover:text-danger-text"
+      }`}
+    >
+      {remove.isError ? "failed" : asking ? "delete?" : "×"}
+    </button>
+  );
+}
+
 /** The same rows as tiles. Location goes on the face of the tile rather than behind a hover,
  * because "where is this card?" is the question the grid is worst at answering otherwise. */
 function HoldingsGrid({ holdings }: { holdings: HoldingOut[] }) {
@@ -199,7 +232,7 @@ export default function HoldingsPanel({
         h.name.toLowerCase().includes(q) ||
         h.number.toLowerCase().includes(q) ||
         h.set_name.toLowerCase().includes(q) ||
-        (h.storage_location ?? "").toLowerCase().includes(q)
+        h.locations.some((slot) => slot.toLowerCase().includes(q))
       );
     });
     const sign = dir === "asc" ? 1 : -1;
@@ -415,12 +448,15 @@ export default function HoldingsPanel({
             />
             <SortHeader column="value" sort={sort} dir={dir} onSort={handleSort} className="w-24" />
             <SortHeader column="location" sort={sort} dir={dir} onSort={handleSort} />
+            <Th className="w-10">
+              <span className="sr-only">Delete</span>
+            </Th>
           </>
         }
       >
         {rows.length === 0 ? (
           <Tr>
-            <Td colSpan={8} className="py-10 text-center text-ink-3">
+            <Td colSpan={9} className="py-10 text-center text-ink-3">
               No holdings match these filters.
             </Td>
           </Tr>
@@ -451,11 +487,14 @@ export default function HoldingsPanel({
                     title={h.locations.join(", ")}
                     className="cursor-help border-b border-dotted border-ink-4"
                   >
-                    {h.locations.length} locations
+                    {h.locations.length} {h.locations.length === 1 ? "location" : "locations"}
                   </span>
                 ) : (
                   <span className="text-ink-4">—</span>
                 )}
+              </Td>
+              <Td className="text-right">
+                <DeleteHolding holding={h} />
               </Td>
             </Tr>
           ))

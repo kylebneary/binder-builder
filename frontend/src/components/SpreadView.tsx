@@ -48,11 +48,9 @@ export default function SpreadView({
   const onSpread = layout.placements.filter(
     (p) => p.page_index === leftPage || p.page_index === rightPage,
   );
+  // A placement is drawn from its top-left pocket, wherever else it reaches.
   const byCell = new Map<string, PlacementOut>();
-  for (const p of onSpread) {
-    if (!p.spans_gutter) byCell.set(`${p.page_index}:${p.row}:${p.col}`, p);
-  }
-  const spanning = onSpread.filter((p) => p.spans_gutter);
+  for (const p of onSpread) byCell.set(`${p.page_index}:${p.row}:${p.col}`, p);
 
   const style: CSSProperties = {
     display: "grid",
@@ -78,14 +76,18 @@ export default function SpreadView({
           );
           continue;
         }
+        const placement = byCell.get(`${pageIndex}:${row}:${col}`);
         pockets.push(
           <BinderPocket
             key={`${pageIndex}:${row}:${col}`}
             pageIndex={pageIndex}
             row={row}
             col={col}
-            placement={byCell.get(`${pageIndex}:${row}:${col}`)}
-            style={{ gridColumn: col + offset, gridRow: row + 1 }}
+            placement={placement}
+            style={{
+              gridColumn: placement ? gridColumnFor(placement, cols) : col + offset,
+              gridRow: `${row + 1} / span ${placement?.row_span ?? 1}`,
+            }}
             onRemove={onRemove}
           />,
         );
@@ -97,20 +99,6 @@ export default function SpreadView({
     <div>
       <div style={style}>
         {pockets}
-        {spanning.map((p) => (
-          <div
-            key={`span:${p.id}`}
-            style={{
-              gridColumn: gridColumnFor(p, cols),
-              gridRow: `${p.row + 1} / span ${p.row_span}`,
-            }}
-            className="flex items-center justify-center rounded-md border border-accent-line bg-accent-surface p-[3px]"
-          >
-            <span className="font-mono text-[10.5px] font-medium text-accent-text">
-              insert #{p.insert_asset_id ?? "—"}
-            </span>
-          </div>
-        ))}
       </div>
 
       <div

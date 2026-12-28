@@ -78,7 +78,7 @@ export default function BinderContents({
                     <div className="flex min-w-0 items-center gap-2">
                       <span className="truncate text-ink" title={p.card_name ?? undefined}>
                         {p.kind === "insert"
-                          ? `Insert #${p.insert_asset_id ?? "—"}`
+                          ? (p.insert_name ?? "Insert")
                           : (p.card_name ?? "—")}
                       </span>
                       {p.kind === "card" && !p.is_owned && <Tag tone="warn">NEED</Tag>}

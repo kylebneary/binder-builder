@@ -6,7 +6,13 @@ import App from "./App";
 import { ThemeProvider } from "./lib/theme";
 import "./index.css";
 
-const queryClient = new QueryClient();
+const queryClient = new QueryClient({
+  defaultOptions: {
+    // Edits made here refresh what they touch. This only spares a refetch of the same data on
+    // every tab switch and page change; `bb` run alongside still shows up within the minute.
+    queries: { staleTime: 30_000 },
+  },
+});
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

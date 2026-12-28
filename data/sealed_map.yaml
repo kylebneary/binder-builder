@@ -1610,3 +1610,201 @@
 712113:
   product_type: booster_bundle
   packs_per_unit: 4
+
+# ---------------------------------------------------------------------------------------------
+# Boxes and Elite Trainer Boxes of the sets that have a pull-rate profile (2026-12-28). Their
+# names give no count, so each group cites where the count comes from. The Sword & Shield ETB
+# Plus boxes (222986, 222987) are left out on purpose: they mix packs from several sets, which
+# one set's pull rates cannot describe.
+# ---------------------------------------------------------------------------------------------
+
+# Booster boxes: 36 packs.
+#   https://bulbapedia.bulbagarden.net/wiki/Booster_packs_(TCG)
+493975:  # Paldea Evolved
+  product_type: booster_box
+  packs_per_unit: 36
+557354:  # Stellar Crown
+  product_type: booster_box
+  packs_per_unit: 36
+565606:  # Surging Sparks
+  product_type: booster_box
+  packs_per_unit: 36
+206027:  # Sword & Shield
+  product_type: booster_box
+  packs_per_unit: 36
+210561:  # Rebel Clash
+  product_type: booster_box
+  packs_per_unit: 36
+216853:  # Darkness Ablaze
+  product_type: booster_box
+  packs_per_unit: 36
+221313:  # Vivid Voltage
+  product_type: booster_box
+  packs_per_unit: 36
+229277:  # Battle Styles
+  product_type: booster_box
+  packs_per_unit: 36
+236258:  # Chilling Reign
+  product_type: booster_box
+  packs_per_unit: 36
+247654:  # Fusion Strike
+  product_type: booster_box
+  packs_per_unit: 36
+
+# Half booster boxes: 18 packs. Paldea Evolved's has no source yet and is left unmapped.
+#   https://eternacards.co.uk/products/pokemon-surging-sparks-half-booster-box-18-packs
+#   https://totalcards.net/collections/pokemon-booster-boxes/products/pokemon-scarlet-violet-stellar-crown-half-booster-box-18-boosters
+649420:  # Stellar Crown
+  product_type: booster_box
+  packs_per_unit: 18
+646039:  # Surging Sparks
+  product_type: booster_box
+  packs_per_unit: 18
+
+# Booster bundles: 6 packs.
+#   https://bulbapedia.bulbagarden.net/wiki/Booster_packs_(TCG)
+496914:  # Paldea Evolved
+  product_type: booster_bundle
+  packs_per_unit: 6
+502000:  # 151
+  product_type: booster_bundle
+  packs_per_unit: 6
+557345:  # Stellar Crown
+  product_type: booster_bundle
+  packs_per_unit: 6
+565629:  # Surging Sparks
+  product_type: booster_bundle
+  packs_per_unit: 6
+679564:  # Surging Sparks
+  product_type: booster_bundle
+  packs_per_unit: 6
+
+# Elite Trainer Boxes, Sword & Shield era: 8 packs.
+#   https://bulbapedia.bulbagarden.net/wiki/Elite_Trainer_Box_(TCG)
+206038:  # Sword & Shield
+  product_type: etb
+  packs_per_unit: 8
+  contains_promos: true
+206039:  # Sword & Shield
+  product_type: etb
+  packs_per_unit: 8
+  contains_promos: true
+210572:  # Rebel Clash
+  product_type: etb
+  packs_per_unit: 8
+  contains_promos: true
+216856:  # Darkness Ablaze
+  product_type: etb
+  packs_per_unit: 8
+  contains_promos: true
+221752:  # Vivid Voltage
+  product_type: etb
+  packs_per_unit: 8
+  contains_promos: true
+229284:  # Battle Styles
+  product_type: etb
+  packs_per_unit: 8
+  contains_promos: true
+229285:  # Battle Styles
+  product_type: etb
+  packs_per_unit: 8
+  contains_promos: true
+236260:  # Chilling Reign
+  product_type: etb
+  packs_per_unit: 8
+  contains_promos: true
+236261:  # Chilling Reign
+  product_type: etb
+  packs_per_unit: 8
+  contains_promos: true
+247671:  # Fusion Strike
+  product_type: etb
+  packs_per_unit: 8
+  contains_promos: true
+247281:  # Chilling Reign, Pokemon Center
+  product_type: etb
+  packs_per_unit: 8
+  contains_promos: true
+247282:  # Chilling Reign, Pokemon Center
+  product_type: etb
+  packs_per_unit: 8
+  contains_promos: true
+
+# Elite Trainer Boxes with 10 packs.
+#   https://bulbapedia.bulbagarden.net/wiki/Elite_Trainer_Box_(TCG)
+270708:  # Pokemon GO
+  product_type: etb
+  packs_per_unit: 10
+  contains_promos: true
+247673:  # Fusion Strike, Pokemon Center
+  product_type: etb
+  packs_per_unit: 10
+  contains_promos: true
+
+# Pokemon GO Pokemon Center Elite Trainer Box Plus: 12 packs.
+#   https://bulbapedia.bulbagarden.net/wiki/Elite_Trainer_Box_(TCG)
+270709:  # Pokemon GO, Pokemon Center
+  product_type: etb
+  packs_per_unit: 12
+  contains_promos: true
+
+# Elite Trainer Boxes, Scarlet & Violet era: 9 packs.
+#   https://bulbapedia.bulbagarden.net/wiki/Elite_Trainer_Box_(TCG)
+#   https://toywiz.com/pokemon-scarlet-violet-surging-sparks-elite-trainer-box-9-booster-packs-more/
+493974:  # Paldea Evolved
+  product_type: etb
+  packs_per_unit: 9
+  contains_promos: true
+503313:  # 151
+  product_type: etb
+  packs_per_unit: 9
+  contains_promos: true
+557350:  # Stellar Crown
+  product_type: etb
+  packs_per_unit: 9
+  contains_promos: true
+565630:  # Surging Sparks
+  product_type: etb
+  packs_per_unit: 9
+  contains_promos: true
+
+# Pokemon Center Elite Trainer Boxes, Scarlet & Violet era: 11 packs.
+#   https://bulbapedia.bulbagarden.net/wiki/Elite_Trainer_Box_(TCG)
+#   https://www.nobleknight.com/P/2148470588/Surging-Sparks-Pokemon-Center-Exclusive-Elite-Trainer-Box
+493973:  # Paldea Evolved
+  product_type: etb
+  packs_per_unit: 11
+  contains_promos: true
+501999:  # 151
+  product_type: etb
+  packs_per_unit: 11
+  contains_promos: true
+557340:  # Stellar Crown
+  product_type: etb
+  packs_per_unit: 11
+  contains_promos: true
+565632:  # Surging Sparks
+  product_type: etb
+  packs_per_unit: 11
+  contains_promos: true
+
+# 151 Ultra-Premium Collection: 16 packs.
+#   https://www.nobleknight.com/P/2148083418/151-Ultra-Premium-Collection
+502005:  # 151
+  product_type: ultra_premium_collection
+  packs_per_unit: 16
+  contains_promos: true
+
+# Single-pack blisters, from the product name.
+206031:  # Sword & Shield
+  product_type: booster_pack
+  packs_per_unit: 1
+206032:  # Sword & Shield
+  product_type: booster_pack
+  packs_per_unit: 1
+665630:  # Sword & Shield
+  product_type: booster_pack
+  packs_per_unit: 1
+668504:  # Sword & Shield
+  product_type: booster_pack
+  packs_per_unit: 1

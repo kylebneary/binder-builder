@@ -186,7 +186,7 @@ def test_sensitivity_goal_returns_factors_and_robust_flag(client):
     body = r.json()
     assert isinstance(body["robust"], bool)
     names = [f["name"] for f in body["factors"]]
-    assert "price basis (low vs. high)" in names
+    assert "price basis (low vs. mid)" in names
 
 
 def test_simulate_goal_invalid_objective_422(client):
@@ -207,3 +207,17 @@ def test_simulate_goal_invalid_objective_422(client):
 def test_simulate_goal_404_for_missing_goal(client):
     r = client.post("/api/v1/goals/999999/simulate", json={})
     assert r.status_code == 404
+
+
+def test_simulate_goal_with_a_budget(client):
+    set_id = client.get("/api/v1/sets/sv8").json()["id"]
+    goal_id = client.post(
+        "/api/v1/goals", json={"name": "Set", "goal_type": "master_set", "set_id": set_id}
+    ).json()["id"]
+    url = f"/api/v1/goals/{goal_id}/simulate"
+
+    body = {"objective": "max_completion_under_budget", "n_trials": 500}
+    assert client.post(url, json=body).status_code == 422
+    ranked = client.post(url, json={**body, "budget": 100_000}).json()["ranked"]
+    assert all(item["p_within_budget"] == 1.0 for item in ranked)
+    assert client.post(url, json={"liquidation_rate": 7}).status_code == 422

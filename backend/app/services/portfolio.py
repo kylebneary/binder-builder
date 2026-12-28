@@ -1,12 +1,13 @@
 """Portfolio value: current market value, cost basis, unrealized gain (PRD T6), and a
 value-over-time series from price history (PRD T8)."""
+from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
 
 from sqlalchemy import bindparam, select, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app.models import Card, CardVariant, CollectionItem, Set
 from app.services.prices import get_current_prices
@@ -23,47 +24,43 @@ class PortfolioSummary:
     price_date: str | None
 
 
-def get_portfolio_summary(db: Session, collection_id: int) -> PortfolioSummary:
-    items = list(
-        db.execute(
-            select(CollectionItem).where(CollectionItem.collection_id == collection_id)
-        ).scalars()
-    )
-    empty = PortfolioSummary(collection_id, Decimal("0"), Decimal("0"), Decimal("0"), 0, 0, None)
-    if not items:
-        return empty
+def _items_with_price_identity(
+    db: Session, collection_id: int
+) -> list[tuple[int, Decimal | None, int | None, str | None]]:
+    """(quantity, acquired_price, tcgplayer_product_id, tcgplayer_sub_type_name) per owned row."""
+    rows = db.execute(
+        select(
+            CollectionItem.quantity,
+            CollectionItem.acquired_price,
+            CardVariant.tcgplayer_product_id,
+            CardVariant.tcgplayer_sub_type_name,
+        )
+        .join(CardVariant, CardVariant.id == CollectionItem.card_variant_id)
+        .where(CollectionItem.collection_id == collection_id)
+    ).all()
+    return [(quantity, paid, product, sub_type) for quantity, paid, product, sub_type in rows]
 
-    variant_ids = [i.card_variant_id for i in items]
-    variants = {
-        v.id: v
-        for v in db.execute(
-            select(CardVariant).where(CardVariant.id.in_(variant_ids))
-        ).scalars()
-    }
-    product_ids = sorted(
-        {v.tcgplayer_product_id for v in variants.values() if v.tcgplayer_product_id}
-    )
-    prices = get_current_prices(db, product_ids)
+
+def get_portfolio_summary(db: Session, collection_id: int) -> PortfolioSummary:
+    items = _items_with_price_identity(db, collection_id)
+    prices = get_current_prices(db, sorted({pid for _, _, pid, _ in items if pid}))
 
     total_value = Decimal("0")
     total_cost = Decimal("0")
-    price_date: str | None = None
+    price_dates: set[str] = set()
     priced_item_count = 0
-    for item in items:
-        variant = variants.get(item.card_variant_id)
-        if (
-            variant is not None
-            and variant.tcgplayer_product_id is not None
-            and variant.tcgplayer_sub_type_name is not None
-        ):
-            price = prices.get((variant.tcgplayer_product_id, variant.tcgplayer_sub_type_name))
-            if price and price["market"] is not None:
-                total_value += price["market"] * item.quantity
-                priced_item_count += 1
-                if price_date is None:
-                    price_date = price["observed_on"]
-        if item.acquired_price is not None:
-            total_cost += item.acquired_price * item.quantity
+    for quantity, acquired_price, product_id, sub_type_name in items:
+        if product_id is None or sub_type_name is None:
+            price = None
+        else:
+            price = prices.get((product_id, sub_type_name))
+        if price and price["market"] is not None:
+            total_value += price["market"] * quantity
+            priced_item_count += 1
+            if price["observed_on"]:
+                price_dates.add(price["observed_on"])
+        if acquired_price is not None:
+            total_cost += acquired_price * quantity
 
     return PortfolioSummary(
         collection_id=collection_id,
@@ -72,7 +69,7 @@ def get_portfolio_summary(db: Session, collection_id: int) -> PortfolioSummary:
         unrealized_gain=total_value - total_cost,
         item_count=len(items),
         priced_item_count=priced_item_count,
-        price_date=price_date,
+        price_date=max(price_dates, default=None),
     )
 
 
@@ -90,30 +87,10 @@ def get_portfolio_value_history(db: Session, collection_id: int) -> list[Portfol
     "what would today's collection have been worth on each past date", which is what PRD T8's
     "value history... a real time series" means given that data model.
     """
-    items = list(
-        db.execute(
-            select(CollectionItem).where(CollectionItem.collection_id == collection_id)
-        ).scalars()
-    )
-    if not items:
-        return []
-
-    variant_ids = [i.card_variant_id for i in items]
-    variants = {
-        v.id: v
-        for v in db.execute(select(CardVariant).where(CardVariant.id.in_(variant_ids))).scalars()
-    }
-    qty_by_key: dict[tuple[int, str], int] = {}
-    for item in items:
-        variant = variants.get(item.card_variant_id)
-        if (
-            variant is None
-            or variant.tcgplayer_product_id is None
-            or variant.tcgplayer_sub_type_name is None
-        ):
-            continue
-        key = (variant.tcgplayer_product_id, variant.tcgplayer_sub_type_name)
-        qty_by_key[key] = qty_by_key.get(key, 0) + item.quantity
+    qty_by_key: dict[tuple[int, str], int] = defaultdict(int)
+    for quantity, _, product_id, sub_type_name in _items_with_price_identity(db, collection_id):
+        if product_id is not None and sub_type_name is not None:
+            qty_by_key[product_id, sub_type_name] += quantity
     if not qty_by_key:
         return []
 
@@ -124,24 +101,29 @@ def get_portfolio_value_history(db: Session, collection_id: int) -> list[Portfol
     # order, same as current_price would.
     stmt = text(
         "SELECT tcgplayer_product_id, sub_type_name, observed_on, market FROM price_point "
-        "WHERE tcgplayer_product_id IN :product_ids AND market IS NOT NULL"
+        "WHERE tcgplayer_product_id IN :product_ids AND market IS NOT NULL "
+        "ORDER BY observed_on"
     ).bindparams(bindparam("product_ids", expanding=True))
     rows = db.execute(stmt, {"product_ids": product_ids}).mappings().all()
 
-    value_by_date: dict[str, Decimal] = {}
+    # Each printing keeps its last known price until a newer one arrives. Not every set is
+    # ingested every day, and a day without a set's prices is not a day it was worth nothing.
+    current: dict[tuple[int, str], Decimal] = {}
+    total = Decimal("0")
+    history: list[PortfolioValuePoint] = []
     for row in rows:
         key = (row["tcgplayer_product_id"], row["sub_type_name"])
-        qty = qty_by_key.get(key)
-        if qty is None:
+        if key not in qty_by_key:
             continue
+        value = Decimal(str(row["market"])) * qty_by_key[key]
+        total += value - current.get(key, Decimal("0"))
+        current[key] = value
         observed_on = str(row["observed_on"])
-        market = Decimal(str(row["market"]))
-        value_by_date[observed_on] = value_by_date.get(observed_on, Decimal("0")) + market * qty
-
-    return [
-        PortfolioValuePoint(observed_on=d, total_market_value=value_by_date[d])
-        for d in sorted(value_by_date)
-    ]
+        if history and history[-1].observed_on == observed_on:
+            history[-1].total_market_value = total
+        else:
+            history.append(PortfolioValuePoint(observed_on, total))
+    return history
 
 
 class HoldingGroupKey(StrEnum):
@@ -189,6 +171,7 @@ class HoldingRow:
     Everything the table can sort, filter or search on is resolved here rather than in the UI, so
     the CLI and the browser rank the same collection the same way. `market_price` is the unit
     price; `market_value` is that times quantity, which is what the totals are built from.
+    `acquired_price` is likewise the total paid for the group, not the price of one copy.
 
     `item_id` is the first underlying `collection_item` row, which is what a single-row edit or
     delete acts on; `item_ids` is all of them, so a caller that means "delete all fifteen" can.
@@ -253,6 +236,15 @@ def list_holdings(
         .join(Set, Card.set_id == Set.id)
         .where(CollectionItem.collection_id == collection_id)
         .order_by(Set.release_date.desc(), Card.number_sort, Card.number)
+        # Only what a row shows. The JSON columns in particular cost more to decode than
+        # everything else here.
+        .options(
+            load_only(
+                Card.ptcg_card_id, Card.name, Card.number, Card.number_sort, Card.rarity,
+                Card.image_small,
+            ),
+            load_only(Set.name, Set.ptcg_set_id),
+        )
     ).all()
 
     product_ids = sorted({v.tcgplayer_product_id for _, v, _, _ in rows if v.tcgplayer_product_id})
@@ -268,6 +260,7 @@ def list_holdings(
 
         group = _group_key(item, variant, keys)
         existing = holdings.get(group)
+        paid = item.acquired_price * item.quantity if item.acquired_price is not None else None
         if existing is None:
             holdings[group] = HoldingRow(
                 item_id=item.id,
@@ -291,7 +284,7 @@ def list_holdings(
                 is_graded=item.is_graded,
                 grade=item.grade,
                 storage_location=item.storage_location,
-                acquired_price=item.acquired_price,
+                acquired_price=paid,
                 market_price=market,
                 market_value=(market * item.quantity) if market is not None else None,
                 image_small=card.image_small,
@@ -307,10 +300,8 @@ def list_holdings(
         if existing.storage_location != item.storage_location:
             existing.storage_location = None
         # Cost basis is a total across the group, so a partly-known basis is still worth showing.
-        if item.acquired_price is not None:
-            existing.acquired_price = (existing.acquired_price or Decimal("0")) + (
-                item.acquired_price * item.quantity
-            )
+        if paid is not None:
+            existing.acquired_price = (existing.acquired_price or Decimal("0")) + paid
         if market is not None:
             existing.market_value = (existing.market_value or Decimal("0")) + market * item.quantity
 

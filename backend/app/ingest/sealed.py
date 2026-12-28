@@ -20,18 +20,22 @@ def upsert_sealed_products(
 ) -> int:
     """Upsert one SealedProduct row per sealed product in `products`. Returns the count of
     newly created rows (existing rows are still refreshed, just not counted as "new")."""
-    n_new = 0
-    for product in products:
-        if not product.is_sealed:
-            continue
-        row = db.execute(
+    sealed = [p for p in products if p.is_sealed]
+    existing = {
+        row.tcgplayer_product_id: row
+        for row in db.execute(
             select(SealedProduct).where(
-                SealedProduct.tcgplayer_product_id == product.tcgplayer_product_id
+                SealedProduct.tcgplayer_product_id.in_([p.tcgplayer_product_id for p in sealed])
             )
-        ).scalar_one_or_none()
+        ).scalars()
+    }
+    n_new = 0
+    for product in sealed:
+        row = existing.get(product.tcgplayer_product_id)
         if row is None:
             row = SealedProduct(tcgplayer_product_id=product.tcgplayer_product_id)
             db.add(row)
+            existing[product.tcgplayer_product_id] = row
             n_new += 1
         row.name = product.name
         row.image_url = product.image_url

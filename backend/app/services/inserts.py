@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.binder.export import MIN_DPI, effective_dpi, required_pixels
 from app.config import get_settings
-from app.models import BinderPlacement, InsertAsset
+from app.models import Binder, BinderPlacement, InsertAsset
 
 # Formats Pillow reads reliably and ReportLab can embed. Deliberately not SVG: the export draws
 # raster art at a measured DPI, and a vector source has no pixel dimensions to check.
@@ -105,6 +105,23 @@ def get_insert(db: Session, insert_id: int) -> InsertAsset | None:
     return db.get(InsertAsset, insert_id)
 
 
+def insert_preview(asset: InsertAsset, max_px: int = 700) -> Path | None:
+    """A small JPEG of the art for the screen, made once and kept beside it. The art itself is
+    print resolution, and may be a TIFF, which browsers do not show. None if the file is gone."""
+    source = Path(asset.image_path)
+    preview = source.with_name(f"{source.stem}-preview.jpg")
+    if preview.exists():
+        return preview
+    try:
+        with Image.open(source) as image:
+            small = image.convert("RGB")
+            small.thumbnail((max_px, max_px))
+            small.save(preview, "JPEG", quality=85)
+    except (OSError, UnidentifiedImageError):
+        return None
+    return preview
+
+
 def delete_insert(db: Session, insert_id: int) -> bool:
     """Remove an insert. Refuses while it is still placed in a binder -- deleting it would leave
     placements pointing at nothing, and `kind=insert` requires an `insert_asset_id`.
@@ -116,13 +133,15 @@ def delete_insert(db: Session, insert_id: int) -> bool:
     if asset is None:
         return False
     placed = db.execute(
-        select(BinderPlacement.binder_id).where(BinderPlacement.insert_asset_id == insert_id)
-    ).all()
-    if placed:
-        binders = sorted({row[0] for row in placed})
+        select(Binder.name)
+        .join(BinderPlacement, BinderPlacement.binder_id == Binder.id)
+        .where(BinderPlacement.insert_asset_id == insert_id)
+        .distinct()
+        .order_by(Binder.name)
+    ).scalars()
+    if binders := ", ".join(placed):
         raise InsertError(
-            f"Insert {insert_id} is still placed in binder(s) {binders}. "
-            "Remove those placements first."
+            f"{asset.name} is still placed in: {binders}. Take it out of there first."
         )
     db.delete(asset)
     db.commit()

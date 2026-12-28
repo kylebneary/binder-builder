@@ -21,11 +21,18 @@ only just clears 300 DPI is drawn at ~291 DPI once bled; `MIN_DPI_MARGIN` docume
 be on the cut piece -- anything inside the trim shows in the binder. It goes under each piece,
 between the crop marks and the next row, where it identifies pieces while they are still on the
 sheet and is discarded with the offcut.
+
+**Art across several pockets can be cut two ways.** `WHOLE` is one piece the size of the pockets
+together, for pages whose pockets open into each other. Ordinary pages have a weld between every
+two pockets, which one piece cannot cross, so `PER_POCKET` prints a card-size (63x88 mm) piece for
+each pocket. Each shows the part of the art that sits behind the middle of its own pocket: the
+strips hidden by the welds are left out, not squeezed, so lines still meet across the page.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
+from enum import StrEnum
 from pathlib import Path
 
 from app.binder.layout import CARD_H_MM, CARD_W_MM, POCKET_H_MM, POCKET_W_MM
@@ -53,9 +60,15 @@ class ExportError(ValueError):
     """The export cannot be produced, with a reason a user can act on."""
 
 
+class CutMode(StrEnum):
+    WHOLE = "whole"
+    PER_POCKET = "per_pocket"
+
+
 @dataclass(slots=True)
 class InsertPiece:
-    """One insert to print, at its physical trim size."""
+    """One insert to print, at its physical trim size. With `window` set, one pocket's card-size
+    piece of it."""
 
     name: str
     image_path: str
@@ -64,14 +77,47 @@ class InsertPiece:
     page_index: int
     row: int
     col: int
+    # Pockets left of the binder's gutter, for art that crosses it, and how wide the gutter is.
+    pockets_before_gutter: int | None = None
+    gutter_mm: float = 0.0
+    window: tuple[int, int] | None = None  # (row, col) of the pocket within the insert
+
+    @property
+    def art_w_mm(self) -> float:
+        """The whole insert's size, whichever way it is cut."""
+        gutter = self.gutter_mm if self.window is not None and self.pockets_before_gutter else 0.0
+        return self.width_pockets * POCKET_W_MM + gutter
+
+    @property
+    def art_h_mm(self) -> float:
+        return self.height_pockets * POCKET_H_MM
 
     @property
     def trim_w_mm(self) -> float:
-        return self.width_pockets * POCKET_W_MM
+        return self.art_w_mm if self.window is None else CARD_W_MM
 
     @property
     def trim_h_mm(self) -> float:
-        return self.height_pockets * POCKET_H_MM
+        return self.art_h_mm if self.window is None else CARD_H_MM
+
+    @property
+    def window_origin_mm(self) -> tuple[float, float]:
+        """Bottom-left of the trimmed piece within the whole art, measured from its bottom-left."""
+        if self.window is None:
+            return 0.0, 0.0
+        row, col = self.window
+        before = self.pockets_before_gutter
+        gutter = self.gutter_mm if before and col >= before else 0.0
+        x = col * POCKET_W_MM + gutter + (POCKET_W_MM - CARD_W_MM) / 2
+        y = (self.height_pockets - 1 - row) * POCKET_H_MM + (POCKET_H_MM - CARD_H_MM) / 2
+        return x, y
+
+    def per_pocket(self) -> list[InsertPiece]:
+        return [
+            replace(self, window=(row, col))
+            for row in range(self.height_pockets)
+            for col in range(self.width_pockets)
+        ]
 
     @property
     def bleed_w_mm(self) -> float:
@@ -85,7 +131,12 @@ class InsertPiece:
     def caption(self) -> str:
         """Identifies the piece while it is still on the sheet. Row/col are 0-based internally;
         shown 1-based here because it is read by a person holding scissors."""
-        return f"{self.name} - p{self.page_index + 1} r{self.row + 1}c{self.col + 1}"
+        page, row, col = self.page_index, self.row, self.col
+        if self.window is not None:
+            row, col = row + self.window[0], col + self.window[1]
+            if self.pockets_before_gutter and self.window[1] >= self.pockets_before_gutter:
+                page, col = page + 1, self.window[1] - self.pockets_before_gutter
+        return f"p{page + 1} r{row + 1}c{col + 1} - {self.name}"
 
 
 @dataclass(slots=True)
@@ -163,7 +214,11 @@ def cover_size(
 
 
 def pack_sheets(
-    pieces: list[InsertPiece], page_size: str = "letter", *, reserve_footer_mm: float = 8.0
+    pieces: list[InsertPiece],
+    page_size: str = "letter",
+    *,
+    reserve_footer_mm: float = 8.0,
+    prefer_rotated: bool = False,
 ) -> list[Sheet]:
     """Shelf packing, first-fit-decreasing by height.
 
@@ -171,6 +226,8 @@ def pack_sheets(
     piece. It is not optimal -- 2D bin packing is NP-hard and an optimal packer would save the
     occasional sheet -- but it is predictable, and a person cutting these out benefits more from
     pieces sitting in tidy rows than from the last 3% of paper.
+
+    Pieces stand upright unless they only fit turned; `prefer_rotated` is the other way round.
     """
     if page_size not in SHEETS_MM:
         raise ExportError(f"Unknown page size {page_size!r} -- use one of: {', '.join(SHEETS_MM)}")
@@ -183,11 +240,11 @@ def pack_sheets(
 
     def orientation(p: InsertPiece) -> bool | None:
         """False = upright, True = rotated, None = fits neither way."""
-        if fits(p.bleed_w_mm, p.bleed_h_mm):
-            return False
-        if fits(p.bleed_h_mm, p.bleed_w_mm):
-            return True
-        return None
+        upright = fits(p.bleed_w_mm, p.bleed_h_mm)
+        turned = fits(p.bleed_h_mm, p.bleed_w_mm)
+        if not upright and not turned:
+            return None
+        return turned if prefer_rotated else not upright
 
     too_big = [p for p in pieces if orientation(p) is None]
     if too_big:
@@ -199,13 +256,14 @@ def pack_sheets(
         )
 
     # Tallest first; ties broken by width then name so the output is deterministic.
-    def sort_key(p: InsertPiece) -> tuple[float, float, str, int]:
+    def sort_key(p: InsertPiece) -> tuple[float, float, str, int, tuple[int, int]]:
         rot = bool(orientation(p))
         return (
             -(p.bleed_w_mm if rot else p.bleed_h_mm),
             -(p.bleed_h_mm if rot else p.bleed_w_mm),
             p.name,
             p.page_index,
+            p.window or (0, 0),
         )
 
     ordered = sorted(pieces, key=sort_key)
@@ -262,6 +320,7 @@ def export_inserts_pdf(
     *,
     page_size: str = "letter",
     binder_name: str = "",
+    cut: CutMode = CutMode.WHOLE,
 ) -> str:
     """Write the print deliverable: every insert at exact trim size, bled, with crop marks.
 
@@ -276,7 +335,12 @@ def export_inserts_pdf(
             "This binder has no insert placements to print. Add an insert to a pocket first."
         )
 
+    if cut is CutMode.PER_POCKET:
+        pieces = [part for piece in pieces for part in piece.per_pocket()]
     sheets = pack_sheets(pieces, page_size)
+    if cut is CutMode.PER_POCKET:
+        # Six card-size pieces fit a sheet lying down, four standing up.
+        sheets = min(sheets, pack_sheets(pieces, page_size, prefer_rotated=True), key=len)
     sheet_w, sheet_h = SHEETS_MM[page_size]
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -326,7 +390,11 @@ def _draw_piece(pdf, placed: PlacedPiece, mm: float) -> None:
     art = ImageReader(piece.image_path)
     src_w, src_h = art.getSize()
     box_w, box_h = piece.bleed_w_mm, piece.bleed_h_mm
-    draw_w, draw_h = cover_size(box_w, box_h, src_w, src_h)
+    # The whole art, bled, centred on its own frame; `left`/`bottom` move that frame so that the
+    # part this piece shows lands in the bleed box. For an uncut insert they are both zero.
+    full_w, full_h = piece.art_w_mm + 2 * BLEED_MM, piece.art_h_mm + 2 * BLEED_MM
+    draw_w, draw_h = cover_size(full_w, full_h, src_w, src_h)
+    left, bottom = piece.window_origin_mm
 
     pdf.saveState()
     clip = pdf.beginPath()
@@ -334,8 +402,8 @@ def _draw_piece(pdf, placed: PlacedPiece, mm: float) -> None:
     pdf.clipPath(clip, stroke=0, fill=0)
     pdf.drawImage(
         art,
-        (box_w - draw_w) / 2 * mm,
-        (box_h - draw_h) / 2 * mm,
+        ((full_w - draw_w) / 2 - left) * mm,
+        ((full_h - draw_h) / 2 - bottom) * mm,
         width=draw_w * mm,
         height=draw_h * mm,
         preserveAspectRatio=False,
@@ -492,13 +560,13 @@ def _draw_art(canvas, draw, box: tuple[int, int, int, int], p: RenderPlacement) 
 
     if p.image_path and Path(p.image_path).exists():
         try:
-            with Image.open(p.image_path) as art:
-                art = art.convert("RGB")
+            with Image.open(p.image_path) as image:
+                art = image.convert("RGB")
                 # Cover, then centre-crop: letterboxing a card would misstate its proportions.
                 scale = max(w / art.width, h / art.height)
                 resized = art.resize(
                     (max(1, int(art.width * scale)), max(1, int(art.height * scale))),
-                    Image.LANCZOS,
+                    Image.Resampling.LANCZOS,
                 )
                 left = (resized.width - w) // 2
                 top = (resized.height - h) // 2

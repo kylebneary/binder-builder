@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import {
   Button,
+  ConfirmButton,
   EmptyState,
   Field,
   Input,
@@ -12,7 +13,8 @@ import {
   Segmented,
   Tag,
 } from "../components/ui";
-import { useCreateBinder, useBinders } from "../lib/queries";
+import { useBinders, useCreateBinder, useDeleteBinder, useUpdateBinder } from "../lib/queries";
+import type { BinderOut } from "../lib/types";
 
 /** The grid sizes docs/05-binder-spec.md commits to. Segmented was written for this switch. */
 const GRIDS = [
@@ -27,6 +29,87 @@ type Grid = (typeof GRIDS)[number]["value"];
 function parseGrid(grid: Grid): { rows: number; cols: number } {
   const [rows, cols] = grid.split("x").map(Number);
   return { rows, cols };
+}
+
+/** One binder in the list: a link to its designer, or a form for its name and page count. */
+function BinderRow({ binder }: { binder: BinderOut }) {
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(binder.name);
+  const [pages, setPages] = useState(binder.pages);
+  const update = useUpdateBinder(binder.id);
+  const remove = useDeleteBinder();
+
+  function handleSave(e: React.FormEvent) {
+    e.preventDefault();
+    const { rows, cols, is_side_loading, gutter_mm, notes } = binder;
+    update.mutate(
+      { name: name.trim(), pages, rows, cols, is_side_loading, gutter_mm, notes },
+      { onSuccess: () => setEditing(false) },
+    );
+  }
+
+  const error = update.error ?? remove.error;
+
+  return (
+    <div className="rounded-[11px] border border-line bg-raised px-4 py-3.5 shadow-panel transition-colors hover:border-accent-line">
+      {editing ? (
+        <form onSubmit={handleSave} className="flex flex-wrap items-end gap-3">
+          <div className="min-w-[180px] flex-1">
+            <Field label="Name">
+              <Input value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+            </Field>
+          </div>
+          <div className="w-24">
+            <Field label="Pages">
+              <Input
+                type="number"
+                min={1}
+                value={pages}
+                onChange={(e) => setPages(Number(e.target.value))}
+              />
+            </Field>
+          </div>
+          <Button type="submit" disabled={!name.trim() || pages < 1 || update.isPending}>
+            Save
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => {
+              setName(binder.name);
+              setPages(binder.pages);
+              update.reset();
+              setEditing(false);
+            }}
+          >
+            Cancel
+          </Button>
+        </form>
+      ) : (
+        <div className="flex items-center gap-3">
+          <Link to={`/binders/${binder.id}`} className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="truncate text-[13.5px] font-semibold text-ink">{binder.name}</span>
+            <span className="text-[11.5px] text-ink-3">
+              {binder.rows}&times;{binder.cols} &middot; {binder.pages} pages &middot;{" "}
+              {binder.is_side_loading ? "side-loading" : "top-loading"}
+            </span>
+          </Link>
+          <Tag tone="accent">{binder.rows * binder.cols * binder.pages} POCKETS</Tag>
+          <Button variant="secondary" onClick={() => setEditing(true)}>
+            Edit
+          </Button>
+          <ConfirmButton
+            confirmLabel="Delete for good?"
+            onConfirm={() => remove.mutate(binder.id)}
+            disabled={remove.isPending}
+          >
+            Delete
+          </ConfirmButton>
+        </div>
+      )}
+      {error && <p className="mt-2 text-[12px] text-danger-text">{error.message}</p>}
+    </div>
+  );
 }
 
 export default function BindersPage() {
@@ -134,20 +217,7 @@ export default function BindersPage() {
       ) : (
         <div className="flex flex-col gap-2">
           {binders.map((b) => (
-            <Link
-              key={b.id}
-              to={`/binders/${b.id}`}
-              className="flex items-center justify-between gap-4 rounded-[11px] border border-line bg-raised px-4 py-3.5 shadow-panel transition-colors hover:border-accent-line"
-            >
-              <div className="flex min-w-0 flex-col gap-0.5">
-                <span className="truncate text-[13.5px] font-semibold text-ink">{b.name}</span>
-                <span className="text-[11.5px] text-ink-3">
-                  {b.rows}&times;{b.cols} &middot; {b.pages} pages &middot;{" "}
-                  {b.is_side_loading ? "side-loading" : "top-loading"}
-                </span>
-              </div>
-              <Tag tone="accent">{b.rows * b.cols * b.pages} POCKETS</Tag>
-            </Link>
+            <BinderRow key={b.id} binder={b} />
           ))}
         </div>
       )}

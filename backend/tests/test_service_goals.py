@@ -303,7 +303,9 @@ def test_mass_entry_empty_when_nothing_needed(db):
     for card in (diglett, dugtrio):
         owned_variant = next(v for v in card.variants if v.is_canonical)
         db.add(
-            CollectionItem(collection_id=collection.id, card_variant_id=owned_variant.id, quantity=1)
+            CollectionItem(
+                collection_id=collection.id, card_variant_id=owned_variant.id, quantity=1
+            )
         )
     db.commit()
 

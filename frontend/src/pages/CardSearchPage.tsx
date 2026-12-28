@@ -327,7 +327,9 @@ export default function CardSearchPage() {
     if (nameDraft === (query.q ?? "")) return;
     const t = setTimeout(() => update({ q: nameDraft ? [nameDraft] : [] }), 300);
     return () => clearTimeout(t);
-  }, [nameDraft]); // only the draft: `update` and `query` change on every render
+    // Only the draft: `update` and `query` change on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nameDraft]);
 
   /** Replace some URL keys, resetting to the first page; a filter change also voids "all
    * matching", which named the old query. */

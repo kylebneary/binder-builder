@@ -358,3 +358,28 @@ def test_collection_holding_view_agrees_with_the_default_grouping(db):
     }
     assert view_rows == service_rows
     assert sum(view_rows.values()) == 8
+
+
+def test_history_carries_prices_over_days_a_printing_was_not_ingested(db):
+    normal, reverse = _seed_two_variants(db)  # both priced on 08-25: 1.50 and 28.00
+    db.add(
+        PricePoint(
+            tcgplayer_product_id=589855, sub_type_name="Normal", observed_on=date(2026, 8, 26),
+            source="tcgcsv", market=2.00,
+        )
+    )
+    db.commit()
+    collection = _own(db, normal)
+    _own(db, reverse)
+    history = get_portfolio_value_history(db, collection.id)
+    assert [(p.observed_on, p.total_market_value) for p in history] == [
+        ("2026-08-25", Decimal("29.50")),
+        ("2026-08-26", Decimal("30.00")),
+    ]
+
+
+def test_cost_basis_of_one_row_with_several_copies_is_the_total(db):
+    normal, _ = _seed_two_variants(db)
+    collection = _own(db, normal, quantity=4, acquired_price=Decimal("1.00"))
+    [holding] = list_holdings(db, collection.id)
+    assert holding.acquired_price == Decimal("4.00")

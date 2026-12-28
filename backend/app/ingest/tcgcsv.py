@@ -20,6 +20,28 @@ log = logging.getLogger(__name__)
 USER_AGENT = "binder-builder/0.1.0"
 
 
+def rows_of(payload: dict | list) -> list[dict]:
+    """tcgcsv wraps list payloads; tolerate both shapes."""
+    if isinstance(payload, dict):
+        return payload.get("results") or payload.get("data") or []
+    return payload
+
+
+def parse_prices(raws: Iterable[dict], as_of: date) -> Iterator[PricePointDTO]:
+    """One record per (productId, subTypeName). Nulls are common -- handle them."""
+    for raw in raws:
+        yield PricePointDTO(
+            tcgplayer_product_id=raw["productId"],
+            sub_type_name=raw.get("subTypeName") or "Normal",
+            observed_on=as_of,
+            low=raw.get("lowPrice"),
+            mid=raw.get("midPrice"),
+            high=raw.get("highPrice"),
+            market=raw.get("marketPrice"),
+            direct_low=raw.get("directLowPrice"),
+        )
+
+
 class TcgCsvClient:
     def __init__(self, base_url: str | None = None, category_id: int | None = None) -> None:
         s = get_settings()
@@ -33,11 +55,7 @@ class TcgCsvClient:
         url = f"{self.base_url}{path}"
         r = self._client.get(url)
         r.raise_for_status()
-        payload = r.json()
-        # tcgcsv wraps list payloads; tolerate both shapes.
-        if isinstance(payload, dict):
-            return payload.get("results") or payload.get("data") or []
-        return payload
+        return rows_of(r.json())
 
     def fetch_groups(self) -> list[dict]:
         """Groups are sets/product lines. Fields: groupId, name, abbreviation,
@@ -59,18 +77,9 @@ class TcgCsvClient:
             )
 
     def fetch_group_prices(self, group_id: int, as_of: date) -> Iterator[PricePointDTO]:
-        """One record per (productId, subTypeName). Nulls are common -- handle them."""
-        for raw in self._get(f"/tcgplayer/{self.category_id}/{group_id}/prices"):
-            yield PricePointDTO(
-                tcgplayer_product_id=raw["productId"],
-                sub_type_name=raw.get("subTypeName") or "Normal",
-                observed_on=as_of,
-                low=raw.get("lowPrice"),
-                mid=raw.get("midPrice"),
-                high=raw.get("highPrice"),
-                market=raw.get("marketPrice"),
-                direct_low=raw.get("directLowPrice"),
-            )
+        yield from parse_prices(
+            self._get(f"/tcgplayer/{self.category_id}/{group_id}/prices"), as_of
+        )
 
     def close(self) -> None:
         self._client.close()
